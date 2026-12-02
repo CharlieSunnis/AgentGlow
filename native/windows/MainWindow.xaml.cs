@@ -5,9 +5,13 @@ using System.Windows.Media;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 using Border = System.Windows.Controls.Border;
+using Brushes = System.Windows.Media.Brushes;
 using Button = System.Windows.Controls.Button;
 using CheckBox = System.Windows.Controls.CheckBox;
+using Color = System.Windows.Media.Color;
 using Orientation = System.Windows.Controls.Orientation;
+using Rectangle = System.Windows.Shapes.Rectangle;
+using SolidColorBrush = System.Windows.Media.SolidColorBrush;
 
 namespace AgentGlow.Windows;
 
