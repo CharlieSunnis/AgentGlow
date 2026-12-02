@@ -65,34 +65,43 @@ public sealed class WinLampEngine : IDisposable
 
     public int KnownDeviceCount => _knownInfos.Count;
 
+    public string? InitError { get; private set; }
+
     public void Start()
     {
         if (_watcher is not null) return;
 
-        var selector = LampArray.GetDeviceSelector();
-        _watcher = DeviceInformation.CreateWatcher(selector);
-        _watcher.Added += async (_, info) =>
+        try
         {
-            _knownInfos[info.Id] = info;
-            if (_hardwareActive && _currentState != AgentState.Idle)
+            var selector = LampArray.GetDeviceSelector();
+            _watcher = DeviceInformation.CreateWatcher(selector);
+            _watcher.Added += async (_, info) =>
             {
-                await AttachAsync(info);
-            }
-            DevicesChanged?.Invoke();
-        };
-        _watcher.Removed += (sender, update) =>
-        {
-            _knownInfos.TryRemove(update.Id, out _);
-            if (_activeDevices.TryRemove(update.Id, out var rec))
+                _knownInfos[info.Id] = info;
+                if (_hardwareActive && _currentState != AgentState.Idle)
+                {
+                    await AttachAsync(info);
+                }
+                DevicesChanged?.Invoke();
+            };
+            _watcher.Removed += (sender, update) =>
             {
-                SafeDispose(rec);
-            }
-            DevicesChanged?.Invoke();
-        };
-        _watcher.Start();
+                _knownInfos.TryRemove(update.Id, out _);
+                if (_activeDevices.TryRemove(update.Id, out var rec))
+                {
+                    SafeDispose(rec);
+                }
+                DevicesChanged?.Invoke();
+            };
+            _watcher.Start();
 
-        _cts = new CancellationTokenSource();
-        _renderTask = Task.Run(() => RenderLoopAsync(_cts.Token));
+            _cts = new CancellationTokenSource();
+            _renderTask = Task.Run(() => RenderLoopAsync(_cts.Token));
+        }
+        catch (Exception ex)
+        {
+            InitError = ex.Message;
+        }
     }
 
     public void SetHardwareActive(bool active)

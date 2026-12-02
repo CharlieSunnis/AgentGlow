@@ -28,9 +28,11 @@ public partial class MainWindow : Window
 
     public MainWindow(WinLampEngine engine, StateAndHookManager stateManager)
     {
-        InitializeComponent();
+        // CRITICAL: assign fields BEFORE InitializeComponent() so XAML Checked events never hit null!
         _engine = engine;
         _stateManager = stateManager;
+
+        InitializeComponent();
 
         InitKeyboardGrid();
         RenderPriorityControls();
@@ -108,7 +110,12 @@ public partial class MainWindow : Window
 
     private void RefreshDeviceCount()
     {
-        DeviceCountText.Text = $"已发现 {_engine.KnownDeviceCount} 个 HID LampArray 设备 · 端口 127.0.0.1:4789";
+        if (!string.IsNullOrEmpty(_engine.InitError))
+        {
+            DeviceCountText.Text = $"Win11 动态光效未就绪 ({_engine.InitError})";
+            return;
+        }
+        DeviceCountText.Text = $"已发现 {_engine.KnownDeviceCount} 个动态光效设备";
     }
 
     private void RenderPriorityControls()
@@ -163,6 +170,7 @@ public partial class MainWindow : Window
 
     private void PushPriority()
     {
+        if (_engine is null || ApplyAllCheck is null) return;
         _engine.UpdatePriority(_priorityOrder.ToArray(), _enabledGroups, ApplyAllCheck.IsChecked == true);
     }
 
@@ -220,6 +228,10 @@ public partial class MainWindow : Window
     private void TestIdle_Click(object sender, RoutedEventArgs e) => _stateManager.Reset();
     private void OpenWinLighting_Click(object sender, RoutedEventArgs e) => StateAndHookManager.OpenWin11DynamicLightingSettings();
     private void PriorityOption_Changed(object sender, RoutedEventArgs e) => PushPriority();
-    private void AutoStartCheck_Changed(object sender, RoutedEventArgs e) => StateAndHookManager.SetAutoStart(AutoStartCheck.IsChecked == true);
+    private void AutoStartCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        StateAndHookManager.SetAutoStart(AutoStartCheck.IsChecked == true);
+    }
     private void InstallAllAgents_Click(object sender, RoutedEventArgs e) { StateAndHookManager.InstallAllMainstream(); RefreshAgentsList(); }
 }

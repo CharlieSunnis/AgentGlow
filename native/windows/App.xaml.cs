@@ -1,5 +1,7 @@
 using System.Drawing;
+using System.IO;
 using System.Windows;
+using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 
 namespace AgentGlow.Windows;
@@ -17,33 +19,71 @@ public partial class App : System.Windows.Application
     {
         base.OnStartup(e);
 
-        _singleInstanceMutex = new Mutex(true, "AgentGlow_SingleInstance_Win11", out bool createdNew);
-        if (!createdNew)
+        DispatcherUnhandledException += (_, args) =>
         {
-            Shutdown();
-            return;
-        }
-
-        _lampEngine = new WinLampEngine();
-        _stateManager = new StateAndHookManager();
-
-        _stateManager.StateChanged += state =>
+            LogCrash(args.Exception);
+            args.Handled = true;
+        };
+        AppDomain.CurrentDomain.UnhandledException += (_, args) =>
         {
-            _lampEngine.SetState(state);
-            Dispatcher.Invoke(() => UpdateTray(state));
+            if (args.ExceptionObject is Exception ex) LogCrash(ex);
         };
 
-        _lampEngine.Start();
-        _stateManager.StartServer(4789);
-
-        SetupTrayIcon();
-
-        _mainWindow = new MainWindow(_lampEngine, _stateManager);
-        bool startHidden = e.Args.Any(a => a.Equals("--hidden", StringComparison.OrdinalIgnoreCase));
-        if (!startHidden)
+        try
         {
-            _mainWindow.Show();
+            _singleInstanceMutex = new Mutex(true, "AgentGlow_SingleInstance_Win11", out bool createdNew);
+            if (!createdNew)
+            {
+                Shutdown();
+                return;
+            }
+
+            _lampEngine = new WinLampEngine();
+            _stateManager = new StateAndHookManager();
+
+            _stateManager.StateChanged += state =>
+            {
+                _lampEngine.SetState(state);
+                Dispatcher.Invoke(() => UpdateTray(state));
+            };
+
+            _lampEngine.Start();
+            _stateManager.StartServer(4789);
+
+            SetupTrayIcon();
+
+            _mainWindow = new MainWindow(_lampEngine, _stateManager);
+            bool startHidden = e.Args.Any(a => a.Equals("--hidden", StringComparison.OrdinalIgnoreCase));
+            if (!startHidden)
+            {
+                _mainWindow.Show();
+            }
         }
+        catch (Exception ex)
+        {
+            LogCrash(ex);
+            System.Windows.MessageBox.Show(
+                $"AgentGlow 启动失败：{ex.Message}\n日志已保存至 %LOCALAPPDATA%\\AgentGlow\\crash.log",
+                "AgentGlow",
+                MessageBoxButton.OK,
+                MessageBoxImage.Error);
+            Shutdown(1);
+        }
+    }
+
+    private static void LogCrash(Exception ex)
+    {
+        try
+        {
+            var dir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "AgentGlow");
+            Directory.CreateDirectory(dir);
+            File.AppendAllText(
+                Path.Combine(dir, "crash.log"),
+                $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {ex}\n\n");
+        }
+        catch { }
     }
 
     private void SetupTrayIcon()
