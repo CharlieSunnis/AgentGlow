@@ -80,7 +80,7 @@ public sealed class WinLampEngine : IDisposable
             }
             DevicesChanged?.Invoke();
         };
-        _watcher.Removed += (_, update) =>
+        _watcher.Removed += (sender, update) =>
         {
             _knownInfos.TryRemove(update.Id, out _);
             if (_activeDevices.TryRemove(update.Id, out var rec))
@@ -188,7 +188,7 @@ public sealed class WinLampEngine : IDisposable
     {
         try
         {
-            (rec.Array as IDisposable)?.Dispose();
+            rec.Array.IsEnabled = true;
         }
         catch
         {
@@ -201,9 +201,7 @@ public sealed class WinLampEngine : IDisposable
         LampArrayKind.Chassis => LightGroup.Chassis,
         LampArrayKind.Keyboard
             or LampArrayKind.Mouse
-            or LampArrayKind.Headset
-            or LampArrayKind.Microphone
-            or LampArrayKind.Gamepad
+            or LampArrayKind.GameController
             or LampArrayKind.Peripheral => LightGroup.Peripheral,
         _ => LightGroup.Custom
     };
