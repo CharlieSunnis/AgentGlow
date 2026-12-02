@@ -1,6 +1,6 @@
 # AgentGlow
 
-**AgentGlow** 是一款纯原生、超轻量的 AI Coding Agent 物理光源状态伴侣，接管电脑原生光源实时反馈 Agent 运行状态：
+**AgentGlow** 是一款原生、轻量的 AI Coding Agent 物理光源状态伴侣，接管电脑原生光源实时反馈 Agent 运行状态：
 
 - **macOS 原生版（ARM64 · SwiftUI Liquid Glass · ~1 MB）**：接管 Apple Silicon MacBook 的 **MagSafe 3 充电线指示灯** + **合盖防休眠**，合上盖子离开工位也能一眼感知 Agent 进度。
 - **Windows 11 原生版（C# WPF · WinRT `LampArray`）**：进程内直驱 **Win11 动态光效**（键盘、鼠标、机箱、灯带），支持 **外设 / 主机 / 自定义三大光源优先级排序** 与空间波纹动效。
