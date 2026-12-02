@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import ServiceManagement
 import SwiftUI
 
@@ -11,6 +12,12 @@ final class AppController: ObservableObject {
     @Published var autoStart: Bool = false
     @Published var toastMessage: String?
 
+    // Two-phase physical MagSafe optical state: fade-out -> switch color -> fade-in
+    @Published var visualLedColor: MagSafeColor = .system
+    @Published var visualLedOpacity: Double = 0.35
+
+    private var ledTransitionGen: Int = 0
+    private var cancellables = Set<AnyCancellable>()
     var onMenuRefresh: (() -> Void)?
 
     init() {
@@ -18,6 +25,14 @@ final class AppController: ObservableObject {
         if #available(macOS 13.0, *) {
             self.autoStart = SMAppService.mainApp.status == .enabled
         }
+
+        driver.$liveLedColor
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] nextColor in
+                self?.transitionLed(to: nextColor)
+            }
+            .store(in: &cancellables)
 
         engine.onStateChange = { [weak self] state, hasManual in
             guard let self = self else { return }
@@ -31,6 +46,43 @@ final class AppController: ObservableObject {
 
         server.start()
         driver.start()
+    }
+
+    /// Mimics real Apple MagSafe 3 hardware: always fades out to dark before lighting up in a new color
+    private func transitionLed(to next: MagSafeColor) {
+        ledTransitionGen += 1
+        let gen = ledTransitionGen
+        let prev = visualLedColor
+
+        if next == .off {
+            withAnimation(.easeOut(duration: 0.18)) {
+                visualLedOpacity = 0.0
+            }
+            return
+        }
+
+        let targetOpacity = (next == .system) ? 0.38 : 1.0
+        let wasLit = visualLedOpacity > 0.05 && prev != next
+
+        if wasLit {
+            // Phase 1: Fade out cleanly to dark first
+            withAnimation(.easeOut(duration: 0.11)) {
+                visualLedOpacity = 0.0
+            }
+            // Phase 2: Switch color while dark, then fade in smoothly
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+                guard let self = self, gen == self.ledTransitionGen else { return }
+                self.visualLedColor = next
+                withAnimation(.easeIn(duration: 0.17)) {
+                    self.visualLedOpacity = targetOpacity
+                }
+            }
+        } else {
+            visualLedColor = next
+            withAnimation(.easeIn(duration: 0.20)) {
+                visualLedOpacity = targetOpacity
+            }
+        }
     }
 
     func setAutoStart(_ enabled: Bool) {
@@ -176,15 +228,14 @@ struct ContentView: View {
             )
             RadialGradient(
                 colors: [
-                    magsafePrimaryColor(for: driver.liveLedColor)
-                        .opacity(driver.liveLedColor == .off ? 0.02 : (driver.liveLedColor == .system ? 0.06 : 0.22)),
+                    magsafePrimaryColor(for: app.visualLedColor)
+                        .opacity(app.visualLedColor == .system ? 0.06 : 0.22 * app.visualLedOpacity),
                     Color.clear
                 ],
                 center: UnitPoint(x: 0.14, y: 0.18),
                 startRadius: 16,
                 endRadius: 480
             )
-            .animation(.easeInOut(duration: 0.45), value: driver.liveLedColor)
         }
         .ignoresSafeArea()
     }
@@ -225,14 +276,13 @@ struct ContentView: View {
     private var heroCard: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 18) {
-                // Single-source-of-truth synced Apple MagSafe 3 optical LED jewel
+                // Single-source-of-truth synced Apple MagSafe 3 LED (pure color, fade-out before color switch)
                 VStack(spacing: 7) {
-                    let isLit = (driver.liveLedColor == .green || driver.liveLedColor == .orange)
-                    let primary = magsafePrimaryColor(for: driver.liveLedColor)
-                    let core = magsafeCoreColor(for: driver.liveLedColor)
+                    let primary = magsafePrimaryColor(for: app.visualLedColor)
+                    let opacity = app.visualLedOpacity
 
                     ZStack {
-                        // Recessed anodized MagSafe 3 connector housing
+                        // Recessed dark anodized MagSafe 3 connector housing
                         RoundedRectangle(cornerRadius: 16, style: .continuous)
                             .fill(
                                 LinearGradient(
@@ -247,35 +297,25 @@ struct ContentView: View {
                                     .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
                             )
 
-                        // Layer 1: Soft outer optical bloom
+                        // Dark unlit LED pinhole base
+                        Circle()
+                            .fill(Color(white: 0.13))
+                            .frame(width: 16, height: 16)
+
+                        // Soft outer optical halo (pure matching color, no white core)
                         Circle()
                             .fill(primary)
-                            .frame(width: 42, height: 42)
+                            .frame(width: 40, height: 40)
                             .blur(radius: 14)
-                            .opacity(isLit ? 0.65 : (driver.liveLedColor == .system ? 0.18 : 0.0))
+                            .opacity(0.62 * opacity)
 
-                        // Layer 2: Diffused LED lens body
+                        // Pure uniform MagSafe 3 LED lens
                         Circle()
-                            .fill(
-                                RadialGradient(
-                                    colors: [core, primary, primary.opacity(0.75)],
-                                    center: .center,
-                                    startRadius: 1,
-                                    endRadius: 10
-                                )
-                            )
-                            .frame(width: 17, height: 17)
-                            .shadow(color: isLit ? primary.opacity(0.85) : .clear, radius: 8)
-                            .opacity(driver.liveLedColor == .off ? 0.22 : 1.0)
-
-                        // Layer 3: Subtle incandescent pinhole core
-                        Circle()
-                            .fill(core)
-                            .frame(width: 6, height: 6)
-                            .blur(radius: 1.2)
-                            .opacity(isLit ? 0.92 : 0.0)
+                            .fill(primary)
+                            .frame(width: 16, height: 16)
+                            .shadow(color: primary.opacity(0.85 * opacity), radius: 8)
+                            .opacity(opacity)
                     }
-                    .animation(.easeInOut(duration: 0.26), value: driver.liveLedColor)
 
                     Text("物理灯同步")
                         .font(.caption2)
@@ -559,7 +599,7 @@ struct ContentView: View {
         .liquidGlassCard(cornerRadius: 18)
     }
 
-    /// Authentic Apple MagSafe 3 calibrated LED primary color
+    /// Authentic Apple MagSafe 3 calibrated LED primary color (pure uniform color, no white core)
     private func magsafePrimaryColor(for c: MagSafeColor) -> Color {
         switch c {
         case .green:
@@ -567,23 +607,9 @@ struct ContentView: View {
         case .orange:
             return Color(red: 1.00, green: 0.54, blue: 0.04) // Apple MagSafe 3 Deep Amber
         case .off:
-            return Color(white: 0.16)
+            return Color(white: 0.13)
         case .system:
             return Color(white: 0.46)
-        }
-    }
-
-    /// Incandescent inner core highlight for optical depth
-    private func magsafeCoreColor(for c: MagSafeColor) -> Color {
-        switch c {
-        case .green:
-            return Color(red: 0.82, green: 1.00, blue: 0.86)
-        case .orange:
-            return Color(red: 1.00, green: 0.88, blue: 0.60)
-        case .off:
-            return Color(white: 0.22)
-        case .system:
-            return Color(white: 0.62)
         }
     }
 
