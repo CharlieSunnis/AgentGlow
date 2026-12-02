@@ -1,0 +1,91 @@
+<Window x:Class="AgentGlow.Windows.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="AgentGlow — Windows 11 原生动态光效版"
+        Width="860" Height="680" MinWidth="760" MinHeight="580"
+        WindowStartupLocation="CenterScreen"
+        Background="#09090B" Foreground="#F4F4F5">
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Margin="20" Spacing="14">
+            <!-- Hero: Live Spatial Keyboard Wave Simulator -->
+            <Border Background="#18181B" BorderBrush="#27272A" BorderThickness="1" CornerRadius="12" Padding="18">
+                <StackPanel>
+                    <DockPanel LastChildFill="False">
+                        <StackPanel Orientation="Horizontal" DockPanel.Dock="Left">
+                            <Border Background="#09090B" BorderBrush="#27272A" BorderThickness="1" CornerRadius="10" Padding="10" Margin="0,0,16,0">
+                                <UniformGrid x:Name="KeyboardGrid" Rows="3" Columns="11" Width="220" Height="56"/>
+                            </Border>
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock x:Name="StateTitleText" Text="空闲 (Win11 系统默认灯效)" FontSize="18" FontWeight="Bold" Foreground="White"/>
+                                <TextBlock x:Name="StateDescText" Text="当前灯语：归还 Win11 系统默认灯效" FontSize="12" Foreground="#A1A1AA" Margin="0,4,0,0"/>
+                                <TextBlock x:Name="DeviceCountText" Text="已发现 0 个 HID LampArray 设备 · 端口 127.0.0.1:4789" FontSize="11" Foreground="#71717A" Margin="0,4,0,0"/>
+                            </StackPanel>
+                        </StackPanel>
+                        <Button x:Name="ToggleActiveBtn" DockPanel.Dock="Right" Content="停止接管并归还系统"
+                                VerticalAlignment="Center" Padding="14,8" Background="#4F46E5" Foreground="White"
+                                BorderThickness="0" Click="ToggleActiveBtn_Click"/>
+                    </DockPanel>
+
+                    <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
+                        <TextBlock Text="实时试灯：" VerticalAlignment="Center" Foreground="#71717A" FontSize="12" Margin="0,0,8,0"/>
+                        <Button Content="运行中 (中点扩散)" Margin="0,0,6,0" Padding="10,4" Click="TestWorking_Click"/>
+                        <Button Content="等待决策 (三连快缩)" Margin="0,0,6,0" Padding="10,4" Click="TestWaiting_Click"/>
+                        <Button Content="任务完成 (周围收缩)" Margin="0,0,6,0" Padding="10,4" Click="TestDone_Click"/>
+                        <Button Content="异常报错 (缩扩警报)" Margin="0,0,6,0" Padding="10,4" Click="TestError_Click"/>
+                        <Button Content="归还系统灯效" Padding="10,4" Click="TestIdle_Click"/>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- Priority & Settings Row -->
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="12"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+
+                <!-- Priority Card -->
+                <Border Grid.Column="0" Background="#18181B" BorderBrush="#27272A" BorderThickness="1" CornerRadius="12" Padding="14">
+                    <StackPanel>
+                        <DockPanel Margin="0,0,0,10">
+                            <TextBlock Text="Win11 光源优先级排序" FontSize="14" FontWeight="SemiBold" DockPanel.Dock="Left" VerticalAlignment="Center"/>
+                            <Button Content="打开系统光效设置" DockPanel.Dock="Right" Padding="8,3" FontSize="11" Click="OpenWinLighting_Click"/>
+                        </DockPanel>
+                        <StackPanel x:Name="PriorityListPanel"/>
+                        <CheckBox x:Name="ApplyAllCheck" Content="同步驱动全部已启用分组（取消则仅驱动最高优先级）"
+                                  IsChecked="True" Foreground="#D4D4D8" FontSize="11" Margin="0,8,0,0"
+                                  Checked="PriorityOption_Changed" Unchecked="PriorityOption_Changed"/>
+                    </StackPanel>
+                </Border>
+
+                <!-- Background & Autostart Card -->
+                <Border Grid.Column="2" Background="#18181B" BorderBrush="#27272A" BorderThickness="1" CornerRadius="12" Padding="14">
+                    <StackPanel>
+                        <TextBlock Text="后台常驻与开机自启" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,10"/>
+                        <CheckBox x:Name="AutoStartCheck" Content="开机静默自启并驻留系统托盘"
+                                  Foreground="#E4E4E7" FontSize="12" Margin="0,0,0,10"
+                                  Checked="AutoStartCheck_Changed" Unchecked="AutoStartCheck_Changed"/>
+                        <TextBlock Text="提示：首次使用请点左侧「打开系统光效设置」，在「后台光效控制」中将 AgentGlow 拖至顶部，即可在切窗口或后台运行时稳定控灯。关闭窗口将自动最小化到托盘。"
+                                   TextWrapping="Wrap" Foreground="#A1A1AA" FontSize="11"/>
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <!-- Mainstream Agents Card -->
+            <Border Background="#18181B" BorderBrush="#27272A" BorderThickness="1" CornerRadius="12" Padding="14">
+                <StackPanel>
+                    <DockPanel Margin="0,0,0,10">
+                        <StackPanel DockPanel.Dock="Left">
+                            <TextBlock Text="主流 Coding Agent 一键接入" FontSize="14" FontWeight="SemiBold"/>
+                            <TextBlock Text="使用 Windows 原生 PowerShell 零依赖上报，无需安装 Node.js" FontSize="11" Foreground="#A1A1AA"/>
+                        </StackPanel>
+                        <Button Content="一键接入全部主流 Agent" DockPanel.Dock="Right" Padding="12,5"
+                                Background="#4F46E5" Foreground="White" BorderThickness="0" Click="InstallAllAgents_Click"/>
+                    </DockPanel>
+                    <ItemsControl x:Name="AgentsList"/>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</Window>

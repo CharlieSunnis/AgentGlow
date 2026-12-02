@@ -1,0 +1,13 @@
+node_modules/
+out/
+dist/
+dist-native/
+.DS_Store
+*.log
+.env
+.env.local
+sidecars/*/bin/
+sidecars/*/obj/
+native/windows/bin/
+native/windows/obj/
+experiments/magsafe-lab/magsafe_led
