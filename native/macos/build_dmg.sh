@@ -14,7 +14,7 @@ mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 echo "1) Compiling pure ARM64 magsafe_led SMC helper..."
 clang -O2 -Wall -Wextra -arch arm64 \
   -framework IOKit -framework CoreFoundation \
-  "$ROOT_DIR/experiments/magsafe-lab/magsafe_led.c" \
+  "$MAC_DIR/Helper/magsafe_led.c" \
   -o "$APP_BUNDLE/Contents/Resources/magsafe_led"
 chmod +x "$APP_BUNDLE/Contents/Resources/magsafe_led"
 

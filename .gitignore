@@ -1,13 +1,30 @@
-node_modules/
-out/
-dist/
-dist-native/
 .DS_Store
 *.log
 .env
 .env.local
-sidecars/*/bin/
-sidecars/*/obj/
+
+# Build outputs
+dist/
+dist-native/
+out/
 native/windows/bin/
 native/windows/obj/
-experiments/magsafe-lab/magsafe_led
+
+# Local dev workspace files (excluded from AgentGlow repository)
+node_modules/
+src/
+sidecars/
+experiments/
+resources/
+build/
+scripts/
+package.json
+pnpm-lock.yaml
+pnpm-workspace.yaml
+.npmrc
+electron-builder.yml
+electron.vite.config.ts
+tsconfig.json
+tsconfig.node.json
+tsconfig.web.json
+AGENTS.md

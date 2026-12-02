@@ -1,49 +1,40 @@
-# Vibe Desktop Studio (Win + Mac 跨平台桌面开发平台)
+# AgentGlow
 
-在 Mac 上用 AI 快速 Vibe Coding，一套代码同时产出 **macOS (.dmg)** 与 **Windows (.exe)** 原生桌面应用。
+**AgentGlow** 是一款纯原生、超轻量的 AI Coding Agent 物理光源状态伴侣，接管电脑原生光源实时反馈 Agent 运行状态：
 
-## 技术栈
+- **macOS 原生版（ARM64 · SwiftUI Liquid Glass · ~1 MB）**：接管 Apple Silicon MacBook 的 **MagSafe 3 充电线指示灯** + **合盖防休眠**，合上盖子离开工位也能一眼感知 Agent 进度。
+- **Windows 11 原生版（C# WPF · WinRT `LampArray`）**：进程内直驱 **Win11 动态光效**（键盘、鼠标、机箱、灯带），支持 **外设 / 主机 / 自定义三大光源优先级排序** 与空间波纹动效。
+- **全主流 Agent 一键接入**：Antigravity (AGY)、Claude Code、Cursor、Gemini CLI、OpenAI Codex CLI、Windsurf，以及通用本地 HTTP Webhook (`127.0.0.1:4789`)。
 
-- **桌面容器**: Electron 36 + `electron-vite` (热重载 + 极速构建)
-- **前端界面**: React 19 + TypeScript + Tailwind CSS v4 + `lucide-react`
-- **双端打包**: `electron-builder` (支持 macOS Apple Silicon/Intel `.dmg` & Windows NSIS/Portable `.exe`)
-- **云端发布**: GitHub Actions 自动双端编译并上传 GitHub Releases
+## 双端灯语设计
 
-## 快速开始
+| Agent 状态 | macOS MagSafe 3（零冲突灯语） | Windows 11 动态光效（空间语义波纹） |
+| :--- | :--- | :--- |
+| **运行中 (`working`)** | 绿色双闪心跳 | 中点扩散光效（示意可安心离开） |
+| **等待决策 (`waiting`)** | 绿色轻快三连闪 | 快速收缩三次到中点（示意快速决策） |
+| **任务完成 (`done`)** | 绿 ↔ 橙 慢速交替 | 周围收缩至中点（示意靠近验收） |
+| **异常报错 (`error`)** | 橙 ↔ 绿 快速交替 | 收缩 + 扩散交替波（红橙警报） |
+| **空闲 (`idle`)** | 归还系统默认充电灯 | 释放句柄，归还 Win11 系统默认灯效 |
 
+## 本地构建
+
+### macOS (Apple Silicon / ARM64)
 ```bash
-# 1. 启动本地热重载开发窗口（改代码实时刷新）
-pnpm dev
-
-# 2. 类型检查
-pnpm typecheck
-
-# 3. 本地打包 macOS 安装包（输出在 dist/ 目录）
-pnpm dist:mac
-
-# 4. 本地打包 Windows 安装包（输出在 dist/ 目录）
-pnpm dist:win
+./native/macos/build_dmg.sh
+# 产物：dist-native/AgentGlow-1.0.0-mac-arm64.dmg
 ```
 
-## 云端自动构建 Windows & macOS 双端安装包
+### Windows 11 (x64 单文件免依赖)
+```powershell
+dotnet publish native/windows/AgentGlow.Windows.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o dist-native/win
+```
 
-将代码推送到你的 GitHub 仓库后，有两种方式触发双端自动打包：
+## 目录结构
 
-1. **推送版本标签（自动创建 GitHub Release 并附带 Win + Mac 安装包）**：
-   ```bash
-   ./scripts/release.sh 0.1.1
-   ```
-   或手动执行：
-   ```bash
-   git tag v0.1.1
-   git push origin main --tags
-   ```
-2. **在 GitHub 网页手动触发**：
-   进入仓库的 **Actions** -> **Build & Release (Win + Mac)** -> 点击 **Run workflow**，构建完成后直接在 Artifacts 下载 `.exe` 和 `.dmg`。
-
-## 开始 Vibe Coding
-
-直接对你的 AI 助手说你想做什么软件即可，例如：
-> "帮我把这个应用改造成一个本地 Markdown 剪贴板管理器，支持快捷键唤起、标签分类和导出文件"
-
-仓库内置了 `AGENTS.md`，AI 会自动遵守 Electron 主进程/渲染进程安全 IPC 规范以及 Win/Mac 跨平台最佳实践。
+```text
+native/
+├── assets/          # 矢量主图标 (AppIcon-1024.png)
+├── macos/           # macOS 纯原生 SwiftUI + AppKit + IOKit SMC Helper
+└── windows/         # Windows 11 纯原生 C# WPF + WinRT LampArray
+.github/workflows/   # 双端自动构建与发布流水线
+```
