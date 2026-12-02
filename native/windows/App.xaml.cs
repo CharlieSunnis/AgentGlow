@@ -11,6 +11,7 @@ public partial class App : System.Windows.Application
     private StateAndHookManager? _stateManager;
     private Forms.NotifyIcon? _trayIcon;
     private MainWindow? _mainWindow;
+    private readonly Dictionary<AgentState, Icon> _trayIcons = new();
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -47,11 +48,17 @@ public partial class App : System.Windows.Application
 
     private void SetupTrayIcon()
     {
+        _trayIcons[AgentState.Idle] = CreateDotIcon(Color.Gray);
+        _trayIcons[AgentState.Working] = CreateDotIcon(Color.MediumSpringGreen);
+        _trayIcons[AgentState.Waiting] = CreateDotIcon(Color.Orange);
+        _trayIcons[AgentState.Done] = CreateDotIcon(Color.LightSeaGreen);
+        _trayIcons[AgentState.Error] = CreateDotIcon(Color.Crimson);
+
         _trayIcon = new Forms.NotifyIcon
         {
             Visible = true,
             Text = "AgentGlow — Win11 动态光效助手",
-            Icon = CreateDotIcon(Color.Gray)
+            Icon = _trayIcons[AgentState.Idle]
         };
 
         var menu = new Forms.ContextMenuStrip();
@@ -68,15 +75,10 @@ public partial class App : System.Windows.Application
     private void UpdateTray(AgentState state)
     {
         if (_trayIcon is null) return;
-        var color = state switch
+        if (_trayIcons.TryGetValue(state, out var icon))
         {
-            AgentState.Working => Color.MediumSpringGreen,
-            AgentState.Waiting => Color.Orange,
-            AgentState.Done => Color.LightSeaGreen,
-            AgentState.Error => Color.Crimson,
-            _ => Color.Gray
-        };
-        _trayIcon.Icon = CreateDotIcon(color);
+            _trayIcon.Icon = icon;
+        }
         _trayIcon.Text = $"AgentGlow — {state}";
     }
 

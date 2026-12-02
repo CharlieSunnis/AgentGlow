@@ -257,7 +257,7 @@ sys.exit(0)
     }
 
     private func writeJson(_ path: String, _ obj: [String: Any]) {
-        guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]),
+        guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]),
               let str = String(data: data, encoding: .utf8) else { return }
         writeText(path, str + "\n")
     }

@@ -36,16 +36,62 @@ final class LocalHookServer {
 
     private func handle(connection: NWConnection) {
         connection.start(queue: queue)
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, _, _ in
-            guard let self = self, let data = data, let raw = String(data: data, encoding: .utf8) else {
+        receiveLoop(connection: connection, buffer: Data())
+    }
+
+    /// Accumulates TCP chunks until full HTTP headers + Content-Length body arrive
+    private func receiveLoop(connection: NWConnection, buffer: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
+            guard let self = self else {
                 connection.cancel()
                 return
             }
-            let response = self.route(rawRequest: raw)
-            connection.send(content: response.data(using: .utf8), completion: .contentProcessed { _ in
+
+            var accumulated = buffer
+            if let data = data {
+                accumulated.append(data)
+            }
+
+            if accumulated.count > 131_072 {
                 connection.cancel()
-            })
+                return
+            }
+
+            if self.isHttpRequestComplete(accumulated) || isComplete || error != nil {
+                if let raw = String(data: accumulated, encoding: .utf8), !raw.isEmpty {
+                    let response = self.route(rawRequest: raw)
+                    connection.send(content: response.data(using: .utf8), completion: .contentProcessed { _ in
+                        connection.cancel()
+                    })
+                } else {
+                    connection.cancel()
+                }
+                return
+            }
+
+            self.receiveLoop(connection: connection, buffer: accumulated)
         }
+    }
+
+    private func isHttpRequestComplete(_ data: Data) -> Bool {
+        let separator = Data([0x0D, 0x0A, 0x0D, 0x0A]) // \r\n\r\n
+        guard let sepRange = data.range(of: separator) else { return false }
+
+        let headerData = data.subdata(in: 0..<sepRange.lowerBound)
+        guard let headerStr = String(data: headerData, encoding: .utf8) else { return true }
+
+        var contentLength = 0
+        for line in headerStr.components(separatedBy: "\r\n") {
+            let lower = line.lowercased()
+            if lower.hasPrefix("content-length:") {
+                let val = line.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)
+                contentLength = Int(val) ?? 0
+                break
+            }
+        }
+
+        let bodyReceived = data.count - sepRange.upperBound
+        return bodyReceived >= contentLength
     }
 
     private func route(rawRequest: String) -> String {

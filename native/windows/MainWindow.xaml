@@ -6,9 +6,9 @@
         WindowStartupLocation="CenterScreen"
         Background="#09090B" Foreground="#F4F4F5">
     <ScrollViewer VerticalScrollBarVisibility="Auto">
-        <StackPanel Margin="20" Spacing="14">
+        <StackPanel Margin="20">
             <!-- Hero: Live Spatial Keyboard Wave Simulator -->
-            <Border Background="#18181B" BorderBrush="#27272A" BorderThickness="1" CornerRadius="12" Padding="18">
+            <Border Background="#18181B" BorderBrush="#27272A" BorderThickness="1" CornerRadius="12" Padding="18" Margin="0,0,0,14">
                 <StackPanel>
                     <DockPanel LastChildFill="False">
                         <StackPanel Orientation="Horizontal" DockPanel.Dock="Left">
@@ -38,7 +38,7 @@
             </Border>
 
             <!-- Priority & Settings Row -->
-            <Grid>
+            <Grid Margin="0,0,0,14">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="12"/>

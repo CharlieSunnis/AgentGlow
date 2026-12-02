@@ -287,6 +287,21 @@ exit 0
             ? (JsonNode.Parse(File.ReadAllText(item.ConfigPath)) as JsonObject ?? new JsonObject())
             : new JsonObject();
 
+        static JsonArray MergeHook(JsonObject hooks, string eventName, JsonObject entry)
+        {
+            var arr = new JsonArray();
+            if (hooks[eventName] is JsonArray existing)
+            {
+                foreach (var node in existing)
+                {
+                    if (node is not null && !node.ToJsonString().Contains("agentglow"))
+                        arr.Add(node.DeepClone());
+                }
+            }
+            arr.Add(entry);
+            return arr;
+        }
+
         if (id == "antigravity")
         {
             root["agentglow"] = new JsonObject
@@ -299,33 +314,33 @@ exit 0
         else if (id == "claude-code")
         {
             var hooks = root["hooks"] as JsonObject ?? new JsonObject();
-            hooks["UserPromptSubmit"] = new JsonArray(new JsonObject { ["matcher"] = "", ["hooks"] = new JsonArray(new JsonObject { ["type"] = "command", ["command"] = PsCmd("claude-code", "working") }) });
-            hooks["Notification"] = new JsonArray(new JsonObject { ["matcher"] = "", ["hooks"] = new JsonArray(new JsonObject { ["type"] = "command", ["command"] = PsCmd("claude-code", "waiting") }) });
-            hooks["Stop"] = new JsonArray(new JsonObject { ["matcher"] = "", ["hooks"] = new JsonArray(new JsonObject { ["type"] = "command", ["command"] = PsCmd("claude-code", "done") }) });
-            hooks["PostToolUseFailure"] = new JsonArray(new JsonObject { ["matcher"] = "", ["hooks"] = new JsonArray(new JsonObject { ["type"] = "command", ["command"] = PsCmd("claude-code", "error") }) });
+            hooks["UserPromptSubmit"] = MergeHook(hooks, "UserPromptSubmit", new JsonObject { ["matcher"] = "", ["hooks"] = new JsonArray(new JsonObject { ["type"] = "command", ["command"] = PsCmd("claude-code", "working") }) });
+            hooks["Notification"] = MergeHook(hooks, "Notification", new JsonObject { ["matcher"] = "", ["hooks"] = new JsonArray(new JsonObject { ["type"] = "command", ["command"] = PsCmd("claude-code", "waiting") }) });
+            hooks["Stop"] = MergeHook(hooks, "Stop", new JsonObject { ["matcher"] = "", ["hooks"] = new JsonArray(new JsonObject { ["type"] = "command", ["command"] = PsCmd("claude-code", "done") }) });
+            hooks["PostToolUseFailure"] = MergeHook(hooks, "PostToolUseFailure", new JsonObject { ["matcher"] = "", ["hooks"] = new JsonArray(new JsonObject { ["type"] = "command", ["command"] = PsCmd("claude-code", "error") }) });
             root["hooks"] = hooks;
         }
         else if (id == "cursor")
         {
             root["version"] ??= 1;
             var hooks = root["hooks"] as JsonObject ?? new JsonObject();
-            hooks["beforeSubmitPrompt"] = new JsonArray(new JsonObject { ["command"] = PsCmd("cursor", "working", "cursor") });
-            hooks["stop"] = new JsonArray(new JsonObject { ["command"] = PsCmd("cursor", "done") });
+            hooks["beforeSubmitPrompt"] = MergeHook(hooks, "beforeSubmitPrompt", new JsonObject { ["command"] = PsCmd("cursor", "working", "cursor") });
+            hooks["stop"] = MergeHook(hooks, "stop", new JsonObject { ["command"] = PsCmd("cursor", "done") });
             root["hooks"] = hooks;
         }
         else if (id == "gemini-cli")
         {
             var hooks = root["hooks"] as JsonObject ?? new JsonObject();
-            hooks["BeforeAgent"] = new JsonArray(new JsonObject { ["matcher"] = "", ["hooks"] = new JsonArray(new JsonObject { ["name"] = "agentglow-before", ["type"] = "command", ["command"] = PsCmd("gemini-cli", "working", "gemini"), ["timeout"] = 3000 }) });
-            hooks["Notification"] = new JsonArray(new JsonObject { ["matcher"] = "", ["hooks"] = new JsonArray(new JsonObject { ["name"] = "agentglow-notify", ["type"] = "command", ["command"] = PsCmd("gemini-cli", "waiting"), ["timeout"] = 3000 }) });
-            hooks["AfterAgent"] = new JsonArray(new JsonObject { ["matcher"] = "", ["hooks"] = new JsonArray(new JsonObject { ["name"] = "agentglow-after", ["type"] = "command", ["command"] = PsCmd("gemini-cli", "done", "gemini"), ["timeout"] = 3000 }) });
+            hooks["BeforeAgent"] = MergeHook(hooks, "BeforeAgent", new JsonObject { ["matcher"] = "", ["hooks"] = new JsonArray(new JsonObject { ["name"] = "agentglow-before", ["type"] = "command", ["command"] = PsCmd("gemini-cli", "working", "gemini"), ["timeout"] = 3000 }) });
+            hooks["Notification"] = MergeHook(hooks, "Notification", new JsonObject { ["matcher"] = "", ["hooks"] = new JsonArray(new JsonObject { ["name"] = "agentglow-notify", ["type"] = "command", ["command"] = PsCmd("gemini-cli", "waiting"), ["timeout"] = 3000 }) });
+            hooks["AfterAgent"] = MergeHook(hooks, "AfterAgent", new JsonObject { ["matcher"] = "", ["hooks"] = new JsonArray(new JsonObject { ["name"] = "agentglow-after", ["type"] = "command", ["command"] = PsCmd("gemini-cli", "done", "gemini"), ["timeout"] = 3000 }) });
             root["hooks"] = hooks;
         }
         else if (id == "windsurf")
         {
             var hooks = root["hooks"] as JsonObject ?? new JsonObject();
-            hooks["pre_user_prompt"] = new JsonArray(new JsonObject { ["command"] = PsCmd("windsurf", "working") });
-            hooks["post_cascade_response"] = new JsonArray(new JsonObject { ["command"] = PsCmd("windsurf", "done") });
+            hooks["pre_user_prompt"] = MergeHook(hooks, "pre_user_prompt", new JsonObject { ["command"] = PsCmd("windsurf", "working") });
+            hooks["post_cascade_response"] = MergeHook(hooks, "post_cascade_response", new JsonObject { ["command"] = PsCmd("windsurf", "done") });
             root["hooks"] = hooks;
         }
 

@@ -607,14 +607,26 @@ struct ContentView: View {
 // MARK: - Native AppKit Delegate (Menu Bar + HIG Window)
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
-    private var controller: AppController!
-    private var statusItem: NSStatusItem!
+    private var controller: AppController?
+    private var statusItem: NSStatusItem?
     private var window: NSWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Single-instance guard: focus existing app instead of spawning a duplicate daemon
+        if let bundleId = Bundle.main.bundleIdentifier {
+            let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleId)
+                .filter { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
+            if let existing = others.first {
+                existing.activate(options: [.activateAllWindows])
+                NSApp.terminate(nil)
+                return
+            }
+        }
+
         NSApp.setActivationPolicy(.accessory)
-        controller = AppController()
-        controller.onMenuRefresh = { [weak self] in
+        let ctrl = AppController()
+        controller = ctrl
+        ctrl.onMenuRefresh = { [weak self] in
             DispatchQueue.main.async {
                 self?.refreshMenuBar()
             }
@@ -625,7 +637,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        controller.shutdown()
+        controller?.shutdown()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -644,7 +656,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func refreshMenuBar() {
-        guard let button = statusItem.button else { return }
+        guard let controller = controller, let button = statusItem?.button else { return }
         let st = controller.engine.effectiveState
         let dotColor: NSColor
         switch st {
@@ -688,10 +700,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         quitItem.target = self
         menu.addItem(quitItem)
 
-        statusItem.menu = menu
+        statusItem?.menu = menu
     }
 
     @objc private func showWindow() {
+        guard let controller = controller else { return }
         if window == nil {
             let view = ContentView(
                 app: controller,
@@ -718,6 +731,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     @objc private func toggleHardware() {
+        guard let controller = controller else { return }
         if controller.driver.hardwareActive {
             controller.driver.stop()
         } else {
@@ -727,12 +741,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     @objc private func resetState() {
-        controller.engine.clearAll()
+        controller?.engine.clearAll()
         refreshMenuBar()
     }
 
     @objc private func quitApp() {
-        controller.shutdown()
+        controller?.shutdown()
         NSApp.terminate(nil)
     }
 }
