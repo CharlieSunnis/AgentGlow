@@ -3,11 +3,9 @@ import Foundation
 struct AgentIntegrationInfo: Identifiable {
     let id: String
     let name: String
-    let description: String
     let configPath: String
     let detected: Bool
     let installed: Bool
-    let events: [String]
 }
 
 final class AgentIntegrationManager: ObservableObject {
@@ -26,6 +24,10 @@ final class AgentIntegrationManager: ObservableObject {
 
     init() {
         refresh()
+        // Auto-upgrade ~/.agentglow/report.py on launch if any integration is already active
+        if items.contains(where: { $0.installed }) || FileManager.default.fileExists(atPath: reporterPath) {
+            ensureReporter()
+        }
     }
 
     func refresh() {
@@ -33,57 +35,45 @@ final class AgentIntegrationManager: ObservableObject {
         items = [
             AgentIntegrationInfo(
                 id: "antigravity",
-                name: "Antigravity (AGY)",
-                description: "Google Antigravity 全局生命周期 Hooks（PreInvocation 运行 / Stop 完成）",
+                name: "Antigravity",
                 configPath: antigravityPath,
                 detected: fm.fileExists(atPath: "\(home)/.gemini/antigravity") || fm.fileExists(atPath: "\(home)/.gemini/config"),
-                installed: fileContainsMarker(antigravityPath),
-                events: ["PreInvocation", "Stop"]
+                installed: fileContainsMarker(antigravityPath)
             ),
             AgentIntegrationInfo(
                 id: "claude-code",
                 name: "Claude Code",
-                description: "Anthropic 终端 Coding Agent（运行 / 等待决策 / 完成 / 报错）",
                 configPath: claudePath,
                 detected: fm.fileExists(atPath: "\(home)/.claude"),
-                installed: fileContainsMarker(claudePath),
-                events: ["UserPromptSubmit", "Notification", "Stop", "PostToolUseFailure"]
+                installed: fileContainsMarker(claudePath)
             ),
             AgentIntegrationInfo(
                 id: "cursor",
                 name: "Cursor",
-                description: "AI IDE，支持提交 Prompt 与 Agent 任务完成自动上报",
                 configPath: cursorPath,
                 detected: fm.fileExists(atPath: "\(home)/.cursor"),
-                installed: fileContainsMarker(cursorPath),
-                events: ["beforeSubmitPrompt", "stop"]
+                installed: fileContainsMarker(cursorPath)
             ),
             AgentIntegrationInfo(
                 id: "gemini-cli",
                 name: "Gemini CLI",
-                description: "Google Gemini CLI 终端代理（BeforeAgent / Notification / AfterAgent）",
                 configPath: geminiPath,
                 detected: fm.fileExists(atPath: "\(home)/.gemini"),
-                installed: fileContainsMarker(geminiPath),
-                events: ["BeforeAgent", "Notification", "AfterAgent"]
+                installed: fileContainsMarker(geminiPath)
             ),
             AgentIntegrationInfo(
                 id: "codex",
-                name: "OpenAI Codex CLI",
-                description: "OpenAI 终端 Coding Agent，通过 config.toml notify 回报任务完成",
+                name: "Codex CLI",
                 configPath: codexPath,
                 detected: fm.fileExists(atPath: "\(home)/.codex"),
-                installed: fileContainsMarker(codexPath),
-                events: ["notify (agent-turn-complete)"]
+                installed: fileContainsMarker(codexPath)
             ),
             AgentIntegrationInfo(
                 id: "windsurf",
-                name: "Windsurf (Cascade)",
-                description: "Codeium AI IDE，支持 Cascade 对话开始与完成钩子",
+                name: "Windsurf",
                 configPath: windsurfPath,
                 detected: fm.fileExists(atPath: "\(home)/.codeium/windsurf"),
-                installed: fileContainsMarker(windsurfPath),
-                events: ["pre_user_prompt", "post_cascade_response"]
+                installed: fileContainsMarker(windsurfPath)
             )
         ]
     }
@@ -148,7 +138,8 @@ final class AgentIntegrationManager: ObservableObject {
             var content = (try? String(contentsOfFile: codexPath, encoding: .utf8)) ?? ""
             content = removeBlock(content, begin: begin, end: end)
             let block = "\(begin)\nnotify = [\"/usr/bin/python3\", \"\(reporterPath)\", \"codex\", \"done\", \"empty\"]\n\(end)\n"
-            let next = content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? block : "\(content.trimmingCharacters(in: .whitespacesAndNewlines))\n\n\(block)"
+            let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+            let next = trimmed.isEmpty ? block : "\(trimmed)\n\n\(block)"
             writeText(codexPath, next)
 
         case "windsurf":
@@ -171,6 +162,7 @@ final class AgentIntegrationManager: ObservableObject {
     func uninstall(id: String) {
         switch id {
         case "antigravity":
+            guard FileManager.default.fileExists(atPath: antigravityPath) else { break }
             var json = readJson(antigravityPath)
             json.removeValue(forKey: "agentglow")
             writeJson(antigravityPath, json)
@@ -194,41 +186,78 @@ final class AgentIntegrationManager: ObservableObject {
     }
 
     private func cmd(_ agent: String, _ state: String, _ fmt: String) -> String {
-        "/usr/bin/python3 \(reporterPath) \(agent) \(state) \(fmt)"
+        let quotedPath = reporterPath.contains(" ") ? "\"\(reporterPath)\"" : reporterPath
+        return "/usr/bin/python3 \(quotedPath) \(agent) \(state) \(fmt)"
     }
 
     private func ensureReporter() {
         let script = """
 #!/usr/bin/env python3
-import json, select, sys, urllib.request
+import json, os, select, sys, time, urllib.request
 
 agent = sys.argv[1] if len(sys.argv) > 1 else "agent"
 state = sys.argv[2] if len(sys.argv) > 2 else "working"
 fmt = sys.argv[3] if len(sys.argv) > 3 else "empty"
 
-raw = ""
+# Non-blocking bounded stdin read: never hangs even if caller keeps pipe open without EOF
+chunks = []
 try:
-    if not sys.stdin.isatty():
-        ready, _, _ = select.select([sys.stdin], [], [], 0.05)
-        if ready:
-            raw = sys.stdin.read()
+    fd = sys.stdin.fileno()
+    if not os.isatty(fd):
+        os.set_blocking(fd, False)
+        deadline = time.monotonic() + 0.08
+        while time.monotonic() < deadline:
+            rem = max(0.0, deadline - time.monotonic())
+            ready, _, _ = select.select([fd], [], [], min(0.02, rem))
+            if not ready:
+                if chunks:
+                    break
+                continue
+            data = os.read(fd, 65536)
+            if not data:
+                break
+            chunks.append(data)
+            if len(b"".join(chunks)) > 131072:
+                break
 except Exception:
     pass
 
+raw = b"".join(chunks).decode("utf-8", errors="replace")
 session, detail = "default", ""
+skip_send = False
+
 try:
     data = json.loads(raw or (sys.argv[4] if len(sys.argv) > 4 else "{}"))
-    session = str(data.get("conversationId") or data.get("session_id") or data.get("conversation_id") or data.get("cwd") or "default")
-    detail = str(data.get("hookEventName") or data.get("hook_event_name") or data.get("type") or data.get("notification_type") or "")
+    session = str(
+        data.get("conversationId")
+        or data.get("session_id")
+        or data.get("conversation_id")
+        or data.get("cwd")
+        or "default"
+    )
+    ntype = str(data.get("notification_type") or data.get("type") or "")
+    detail = str(data.get("hookEventName") or data.get("hook_event_name") or ntype or "")
+
+    # Ignore Claude Code's 60s idle_prompt notification so it doesn't falsely trigger 'waiting'
+    if state == "waiting" and ntype == "idle_prompt":
+        state = "idle"
+    elif ntype == "auth_success":
+        skip_send = True
 except Exception:
     pass
 
-try:
-    payload = json.dumps({"agent": agent, "state": state, "session": session, "detail": detail}).encode("utf-8")
-    req = urllib.request.Request("http://127.0.0.1:4789/hook", data=payload, headers={"Content-Type": "application/json"}, method="POST")
-    urllib.request.urlopen(req, timeout=0.3).read()
-except Exception:
-    pass
+if not skip_send:
+    try:
+        payload = json.dumps({"agent": agent, "state": state, "session": session, "detail": detail}).encode("utf-8")
+        req = urllib.request.Request(
+            "http://127.0.0.1:4789/hook",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        urllib.request.urlopen(req, timeout=0.25).read()
+    except Exception:
+        pass
 
 if fmt == "cursor":
     sys.stdout.write('{"continue":true}\\n')
@@ -291,7 +320,9 @@ sys.exit(0)
     }
 
     private func removeBlock(_ content: String, begin: String, end: String) -> String {
-        guard let r1 = content.range(of: begin), let r2 = content.range(of: end) else { return content }
+        guard let r1 = content.range(of: begin), let r2 = content.range(of: end), r1.lowerBound <= r2.upperBound else {
+            return content
+        }
         var copy = content
         copy.removeSubrange(r1.lowerBound..<r2.upperBound)
         return copy.trimmingCharacters(in: .whitespacesAndNewlines)

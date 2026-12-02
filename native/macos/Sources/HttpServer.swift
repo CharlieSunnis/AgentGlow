@@ -18,14 +18,17 @@ final class LocalHookServer {
             let params = NWParameters.tcp
             params.allowLocalEndpointReuse = true
             let nwPort = NWEndpoint.Port(rawValue: port)!
-            let listener = try NWListener(using: params, on: nwPort)
+            // Strictly bind to 127.0.0.1 loopback only: avoids macOS firewall prompt & LAN exposure
+            params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: nwPort)
+
+            let listener = try NWListener(using: params)
             listener.newConnectionHandler = { [weak self] conn in
                 self?.handle(connection: conn)
             }
             listener.start(queue: queue)
             self.listener = listener
         } catch {
-            NSLog("[AgentGlow] HTTP server failed to start: \(error)")
+            NSLog("[AgentGlow] HTTP server failed to start on 127.0.0.1:\(port): \(error)")
         }
     }
 
@@ -36,10 +39,17 @@ final class LocalHookServer {
 
     private func handle(connection: NWConnection) {
         connection.start(queue: queue)
+
+        // Safety deadline so half-open connections never leak sockets
+        queue.asyncAfter(deadline: .now() + 5.0) {
+            if connection.state != .cancelled {
+                connection.cancel()
+            }
+        }
+
         receiveLoop(connection: connection, buffer: Data())
     }
 
-    /// Accumulates TCP chunks until full HTTP headers + Content-Length body arrive
     private func receiveLoop(connection: NWConnection, buffer: Data) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
             guard let self = self else {
@@ -57,15 +67,16 @@ final class LocalHookServer {
                 return
             }
 
-            if self.isHttpRequestComplete(accumulated) || isComplete || error != nil {
-                if let raw = String(data: accumulated, encoding: .utf8), !raw.isEmpty {
-                    let response = self.route(rawRequest: raw)
-                    connection.send(content: response.data(using: .utf8), completion: .contentProcessed { _ in
-                        connection.cancel()
-                    })
-                } else {
+            if let parsed = self.parseCompleteHttpRequest(accumulated) {
+                let response = self.route(headerString: parsed.headers, bodyData: parsed.body)
+                connection.send(content: response.data(using: .utf8), completion: .contentProcessed { _ in
                     connection.cancel()
-                }
+                })
+                return
+            }
+
+            if isComplete || error != nil {
+                connection.cancel()
                 return
             }
 
@@ -73,46 +84,56 @@ final class LocalHookServer {
         }
     }
 
-    private func isHttpRequestComplete(_ data: Data) -> Bool {
-        let separator = Data([0x0D, 0x0A, 0x0D, 0x0A]) // \r\n\r\n
-        guard let sepRange = data.range(of: separator) else { return false }
+    /// Byte-accurate HTTP header + Content-Length body parser (safe for multi-byte UTF-8 payloads)
+    private func parseCompleteHttpRequest(_ data: Data) -> (headers: String, body: Data)? {
+        let crlfSep = Data([0x0D, 0x0A, 0x0D, 0x0A])
+        let lfSep = Data([0x0A, 0x0A])
+
+        let sepRange: Range<Data.Index>
+        if let r = data.range(of: crlfSep) {
+            sepRange = r
+        } else if let r = data.range(of: lfSep) {
+            sepRange = r
+        } else {
+            return nil
+        }
 
         let headerData = data.subdata(in: 0..<sepRange.lowerBound)
-        guard let headerStr = String(data: headerData, encoding: .utf8) else { return true }
+        guard let headerStr = String(data: headerData, encoding: .utf8) else { return nil }
 
         var contentLength = 0
-        for line in headerStr.components(separatedBy: "\r\n") {
-            let lower = line.lowercased()
-            if lower.hasPrefix("content-length:") {
+        for rawLine in headerStr.split(whereSeparator: \.isNewline) {
+            let line = String(rawLine)
+            if line.lowercased().hasPrefix("content-length:") {
                 let val = line.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)
-                contentLength = Int(val) ?? 0
+                contentLength = max(0, Int(val) ?? 0)
                 break
             }
         }
 
-        let bodyReceived = data.count - sepRange.upperBound
-        return bodyReceived >= contentLength
+        let availableBody = data.count - sepRange.upperBound
+        guard availableBody >= contentLength else { return nil }
+
+        let bodyEnd = sepRange.upperBound + contentLength
+        let bodyData = contentLength > 0 ? data.subdata(in: sepRange.upperBound..<bodyEnd) : Data()
+        return (headerStr, bodyData)
     }
 
-    private func route(rawRequest: String) -> String {
-        let parts = rawRequest.components(separatedBy: "\r\n\r\n")
-        let headerLines = parts.first?.components(separatedBy: "\r\n") ?? []
-        let body = parts.count > 1 ? parts.dropFirst().joined(separator: "\r\n\r\n") : ""
-
-        guard let requestLine = headerLines.first else {
+    private func route(headerString: String, bodyData: Data) -> String {
+        guard let firstLine = headerString.split(whereSeparator: \.isNewline).first else {
             return httpJson(400, #"{"ok":false,"error":"Bad request"}"#)
         }
-        let tokens = requestLine.split(separator: " ")
+        let tokens = firstLine.split(separator: " ")
         guard tokens.count >= 2 else {
             return httpJson(400, #"{"ok":false,"error":"Malformed request"}"#)
         }
-        let method = String(tokens[0])
+        let method = String(tokens[0]).uppercased()
         let fullPath = String(tokens[1])
         let comps = URLComponents(string: "http://127.0.0.1:\(port)\(fullPath)")
         let path = comps?.path ?? fullPath
 
         if method == "GET" && path == "/status" {
-            let st = engine.effectiveState.rawValue
+            let st = engine.currentStateRawThreadSafe()
             return httpJson(200, "{\"ok\":true,\"effectiveState\":\"\(st)\"}")
         }
 
@@ -121,8 +142,10 @@ final class LocalHookServer {
             return httpJson(200, #"{"ok":true,"effectiveState":"idle"}"#)
         }
 
-        if method == "GET" && path.hasPrefix("/state/") {
-            let rawState = String(path.dropFirst("/state/".count)).trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+        if (method == "GET" || method == "POST") && path.hasPrefix("/state/") {
+            let rawState = String(path.dropFirst("/state/".count))
+                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                .lowercased()
             guard let st = AgentLightState(rawValue: rawState) else {
                 return httpJson(400, #"{"ok":false,"error":"Invalid state"}"#)
             }
@@ -135,8 +158,8 @@ final class LocalHookServer {
         }
 
         if method == "POST" && path == "/hook" {
-            if let data = body.data(using: .utf8),
-               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            if !bodyData.isEmpty,
+               let obj = try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any],
                let rawState = obj["state"] as? String,
                let st = AgentLightState(rawValue: rawState.lowercased()) {
                 let agent = (obj["agent"] as? String) ?? "agent"

@@ -1,4 +1,4 @@
-name: Build & Release Native (Win + Mac)
+name: Build & Release macOS Native (ARM64)
 
 on:
   push:
@@ -8,6 +8,9 @@ on:
 
 permissions:
   contents: write
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
   build-macos:
@@ -25,49 +28,14 @@ jobs:
       - name: Upload macOS DMG
         uses: actions/upload-artifact@v4
         with:
-          name: agentglow-macos-native
+          name: agentglow-macos-arm64
           path: dist-native/*.dmg
           if-no-files-found: error
 
-  build-windows:
-    name: Build Native Windows 11 (WPF + LampArray)
-    runs-on: windows-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup .NET 8
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '8.0.x'
-
-      - name: Publish Native Single-File Windows EXE
-        run: |
-          dotnet publish native/windows/AgentGlow.Windows.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o dist-native/win
-          Copy-Item dist-native/win/AgentGlow.exe dist-native/AgentGlow-1.0.0-win-x64.exe
-
-      - name: Upload Windows EXE
-        uses: actions/upload-artifact@v4
-        with:
-          name: agentglow-windows-native
-          path: dist-native/AgentGlow-1.0.0-win-x64.exe
-          if-no-files-found: error
-
-  release:
-    name: Publish GitHub Release
-    needs: [build-macos, build-windows]
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
-    steps:
-      - name: Download all native artifacts
-        uses: actions/download-artifact@v4
-        with:
-          path: release-assets
-          merge-multiple: true
-
-      - name: Create GitHub Release
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: release-assets/*
+          files: dist-native/*.dmg
           generate_release_notes: true
           draft: false

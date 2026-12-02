@@ -14,10 +14,11 @@ final class AppController: ObservableObject {
 
     // Two-phase physical MagSafe optical state: fade-out -> switch color -> fade-in
     @Published var visualLedColor: MagSafeColor = .system
-    @Published var visualLedOpacity: Double = 0.35
+    @Published var visualLedOpacity: Double = 0.38
 
     private var ledTransitionGen: Int = 0
     private var cancellables = Set<AnyCancellable>()
+    private var didShutdown: Bool = false
     var onMenuRefresh: (() -> Void)?
 
     init() {
@@ -31,6 +32,14 @@ final class AppController: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] nextColor in
                 self?.transitionLed(to: nextColor)
+            }
+            .store(in: &cancellables)
+
+        driver.$hardwareActive
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.onMenuRefresh?()
             }
             .store(in: &cancellables)
 
@@ -65,11 +74,9 @@ final class AppController: ObservableObject {
         let wasLit = visualLedOpacity > 0.05 && prev != next
 
         if wasLit {
-            // Phase 1: Fade out cleanly to dark first
             withAnimation(.easeOut(duration: 0.11)) {
                 visualLedOpacity = 0.0
             }
-            // Phase 2: Switch color while dark, then fade in smoothly
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
                 guard let self = self, gen == self.ledTransitionGen else { return }
                 self.visualLedColor = next
@@ -86,6 +93,10 @@ final class AppController: ObservableObject {
     }
 
     func setAutoStart(_ enabled: Bool) {
+        if driver.isRunningFromDiskImage {
+            showToast("请先将 AgentGlow 拖入「应用程序」文件夹")
+            return
+        }
         if #available(macOS 13.0, *) {
             do {
                 if enabled {
@@ -94,9 +105,9 @@ final class AppController: ObservableObject {
                     try SMAppService.mainApp.unregister()
                 }
                 autoStart = SMAppService.mainApp.status == .enabled
-                showToast(autoStart ? "已开启开机静默自启" : "已关闭开机自启")
+                showToast(autoStart ? "已开启开机自启" : "已关闭开机自启")
             } catch {
-                showToast("自启设置需先将 App 拖入「应用程序」文件夹")
+                showToast("请先将应用移至「应用程序」")
                 autoStart = SMAppService.mainApp.status == .enabled
             }
             onMenuRefresh?()
@@ -107,7 +118,7 @@ final class AppController: ObservableObject {
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
             self.toastMessage = msg
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) { [weak self] in
                 if self?.toastMessage == msg {
                     self?.toastMessage = nil
                 }
@@ -116,12 +127,14 @@ final class AppController: ObservableObject {
     }
 
     func shutdown() {
+        guard !didShutdown else { return }
+        didShutdown = true
         driver.shutdownSync()
         server.stop()
     }
 }
 
-// MARK: - Apple Liquid Glass Design Modifiers (macOS 26+ Native + Graceful Fallback)
+// MARK: - Apple Liquid Glass Modifiers
 
 private struct LiquidGlassCardModifier: ViewModifier {
     var cornerRadius: CGFloat = 18
@@ -135,7 +148,7 @@ private struct LiquidGlassCardModifier: ViewModifier {
                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
+                        .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
                 )
         }
     }
@@ -154,7 +167,7 @@ private struct LiquidGlassPillModifier: ViewModifier {
         } else {
             content
                 .background(
-                    Capsule().fill((tint ?? Color.primary).opacity(tint == nil ? 0.08 : 0.2))
+                    Capsule().fill((tint ?? Color.primary).opacity(tint == nil ? 0.08 : 0.22))
                 )
         }
     }
@@ -170,7 +183,7 @@ private extension View {
     }
 }
 
-// MARK: - Main SwiftUI View (Apple HIG + Liquid Glass)
+// MARK: - Clean Release UI
 
 struct ContentView: View {
     @ObservedObject var app: AppController
@@ -180,44 +193,53 @@ struct ContentView: View {
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
-            // Subtle ambient backdrop so Liquid Glass cards refract live LED aura
             ambientBackdrop
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    headerBar
-                    heroCard
-                    HStack(alignment: .top, spacing: 14) {
-                        macHardwareCard
-                        backgroundCard
-                    }
-                    agentsCard
-                    logsCard
+            VStack(alignment: .leading, spacing: 14) {
+                if driver.isRunningFromDiskImage {
+                    dmgWarningBanner
                 }
-                .padding(.horizontal, 22)
-                .padding(.top, 38) // Respects transparent macOS titlebar & traffic lights
-                .padding(.bottom, 22)
+                heroCard
+                settingsCard
+                agentsCard
             }
+            .padding(.horizontal, 20)
+            .padding(.top, 38)
+            .padding(.bottom, 20)
 
             if let toast = app.toastMessage {
                 Text(toast)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.primary)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
                     .liquidGlassPill(tint: .green)
-                    .padding(.top, 42)
+                    .padding(.top, 40)
                     .padding(.trailing, 20)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+                    .transition(.opacity)
             }
         }
-        .frame(minWidth: 840, minHeight: 650)
+        .frame(width: 560)
+        .fixedSize(horizontal: false, vertical: true)
         .preferredColorScheme(.dark)
+    }
+
+    private var dmgWarningBanner: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+            Text("请先将 AgentGlow 拖入「应用程序」文件夹后再运行")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.orange)
+            Spacer()
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .liquidGlassCard(cornerRadius: 14)
     }
 
     private var ambientBackdrop: some View {
         ZStack {
-            // Deep Apple Pro obsidian dark canvas
             LinearGradient(
                 colors: [
                     Color(red: 0.04, green: 0.045, blue: 0.055),
@@ -229,327 +251,194 @@ struct ContentView: View {
             RadialGradient(
                 colors: [
                     magsafePrimaryColor(for: app.visualLedColor)
-                        .opacity(app.visualLedColor == .system ? 0.06 : 0.22 * app.visualLedOpacity),
+                        .opacity(app.visualLedColor == .system ? 0.05 : 0.20 * app.visualLedOpacity),
                     Color.clear
                 ],
-                center: UnitPoint(x: 0.14, y: 0.18),
-                startRadius: 16,
-                endRadius: 480
+                center: UnitPoint(x: 0.18, y: 0.18),
+                startRadius: 12,
+                endRadius: 360
             )
         }
         .ignoresSafeArea()
     }
 
-    private var headerBar: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "sparkles")
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(.green)
-            Text("AgentGlow")
-                .font(.title2.weight(.bold))
-            Text("Apple Silicon · MagSafe 3")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-                .liquidGlassPill()
+    private var heroCard: some View {
+        HStack(spacing: 16) {
+            let primary = magsafePrimaryColor(for: app.visualLedColor)
+            let opacity = app.visualLedOpacity
+
+            ZStack {
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [Color(white: 0.12), Color(white: 0.05)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .frame(width: 56, height: 56)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 15, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
+                    )
+
+                Circle()
+                    .fill(Color(white: 0.13))
+                    .frame(width: 14, height: 14)
+
+                Circle()
+                    .fill(primary)
+                    .frame(width: 34, height: 34)
+                    .blur(radius: 12)
+                    .opacity(0.62 * opacity)
+
+                Circle()
+                    .fill(primary)
+                    .frame(width: 14, height: 14)
+                    .shadow(color: primary.opacity(0.85 * opacity), radius: 7)
+                    .opacity(opacity)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("AgentGlow")
+                    .font(.headline.weight(.semibold))
+                Text(driver.hardwareActive ? engine.effectiveState.displayName : "已暂停")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
 
             Spacer()
 
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(driver.hardwareActive ? Color.green : Color.secondary)
-                    .frame(width: 7, height: 7)
-                Text(driver.hardwareActive ? "后台接管中" : "已暂停")
-                    .font(.caption.weight(.medium))
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .liquidGlassPill(tint: driver.hardwareActive ? .green : nil)
-
-            Text("127.0.0.1:4789")
-                .font(.caption.monospaced())
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    private var heroCard: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 18) {
-                // Single-source-of-truth synced Apple MagSafe 3 LED (pure color, fade-out before color switch)
-                VStack(spacing: 7) {
-                    let primary = magsafePrimaryColor(for: app.visualLedColor)
-                    let opacity = app.visualLedOpacity
-
-                    ZStack {
-                        // Recessed dark anodized MagSafe 3 connector housing
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .fill(
-                                LinearGradient(
-                                    colors: [Color(white: 0.12), Color(white: 0.05)],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
-                            )
-                            .frame(width: 68, height: 68)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                    .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
-                            )
-
-                        // Dark unlit LED pinhole base
-                        Circle()
-                            .fill(Color(white: 0.13))
-                            .frame(width: 16, height: 16)
-
-                        // Soft outer optical halo (pure matching color, no white core)
-                        Circle()
-                            .fill(primary)
-                            .frame(width: 40, height: 40)
-                            .blur(radius: 14)
-                            .opacity(0.62 * opacity)
-
-                        // Pure uniform MagSafe 3 LED lens
-                        Circle()
-                            .fill(primary)
-                            .frame(width: 16, height: 16)
-                            .shadow(color: primary.opacity(0.85 * opacity), radius: 8)
-                            .opacity(opacity)
-                    }
-
-                    Text("物理灯同步")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 8) {
-                        Text(engine.effectiveState.displayName)
-                            .font(.title3.weight(.bold))
-                        Text(engine.effectiveState.rawValue.uppercased())
-                            .font(.caption2.monospaced().weight(.bold))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(stateTint(engine.effectiveState).opacity(0.22), in: Capsule())
-                            .foregroundStyle(stateTint(engine.effectiveState))
-                    }
-                    Text("当前灯语：\(engine.effectiveState.macRhythm)")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-
-                    HStack(spacing: 14) {
-                        Label(driver.lidClosed ? "屏幕：已合盖" : "屏幕：已打开", systemImage: "laptopcomputer")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Label(
-                            driver.sleepDisabledActual ? "合盖防休眠：已生效 (SleepDisabled=1)" : "合盖防休眠：未生效",
-                            systemImage: driver.sleepDisabledActual ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
-                        )
-                        .font(.caption)
-                        .foregroundStyle(driver.sleepDisabledActual ? .green : .orange)
-                    }
-                }
-
-                Spacer()
-
-                Button(action: {
-                    if driver.hardwareActive {
-                        driver.stop()
-                        app.showToast("已停止接管并恢复合盖休眠与原生充电灯")
-                    } else {
-                        driver.start()
-                        app.showToast("已开启 MagSafe 3 接管与防休眠引擎")
-                    }
-                    app.onMenuRefresh?()
-                }) {
-                    Label(
-                        driver.hardwareActive ? "停止接管并恢复" : "开启光源接管",
-                        systemImage: "power"
-                    )
-                    .font(.callout.weight(.semibold))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                }
-                .buttonStyle(.plain)
-                .liquidGlassPill(tint: driver.hardwareActive ? .secondary : .green)
-            }
-
-            Divider().opacity(0.35)
-
-            HStack(spacing: 8) {
-                Text("实时试灯：")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                ForEach([AgentLightState.working, .waiting, .done, .error], id: \.self) { st in
-                    Button(action: {
-                        engine.report(agent: "manual", state: st, sessionId: "ui-test", detail: "手动试灯")
-                    }) {
-                        Text(st.displayName)
-                            .font(.caption.weight(.medium))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 5)
-                    }
-                    .buttonStyle(.plain)
-                    .liquidGlassPill(tint: engine.effectiveState == st ? stateTint(st) : nil)
-                }
-
-                Spacer()
-
-                Button(action: { engine.clearAll() }) {
-                    Label("归还系统灯效", systemImage: "arrow.counterclockwise")
-                        .font(.caption.weight(.medium))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                }
-                .buttonStyle(.plain)
-                .liquidGlassPill()
-            }
-        }
-        .padding(18)
-        .liquidGlassCard(cornerRadius: 20)
-    }
-
-    private var macHardwareCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label("Mac MagSafe 3 & 合盖防休眠", systemImage: "bolt.fill")
-                .font(.headline)
-
-            Toggle("关闭系统合盖休眠 (pmset disablesleep=1)", isOn: $driver.preventClamshellSleep)
-                .font(.callout)
-            Toggle("仅合盖后接管 MagSafe 灯（试灯开盖可预览）", isOn: $driver.lidOnly)
-                .font(.callout)
-
-            if driver.hasPrivilege {
-                HStack(spacing: 8) {
-                    Image(systemName: "checkmark.shield.fill").foregroundStyle(.green)
-                    Text("已授予 SMC & pmset 免密权限")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.green)
-                    Spacer()
-                }
-                .padding(10)
-                .background(Color.green.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            } else {
-                Button(action: {
+            Button(action: {
+                if driver.hardwareActive {
+                    driver.stop()
+                    app.showToast("已停止接管")
+                } else if !driver.hasPrivilege {
+                    driver.start()
                     driver.setupPrivilege { _, msg in
                         app.showToast(msg)
                     }
-                }) {
-                    Label("一键授予 Mac 硬件免密权限", systemImage: "key.fill")
-                        .font(.callout.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 7)
+                } else {
+                    driver.start()
+                    app.showToast("已开启接管")
                 }
-                .buttonStyle(.plain)
-                .liquidGlassPill(tint: .orange)
+                app.onMenuRefresh?()
+            }) {
+                Label(driver.hardwareActive ? "已开启" : "开启", systemImage: "power")
+                    .font(.callout.weight(.semibold))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
             }
+            .buttonStyle(.plain)
+            .liquidGlassPill(tint: driver.hardwareActive ? .green : .secondary)
         }
         .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
         .liquidGlassCard(cornerRadius: 18)
     }
 
-    private var backgroundCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label("后台常驻与开机自启", systemImage: "menubar.rectangle")
-                .font(.headline)
+    private var settingsCard: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            Toggle("合盖不休眠", isOn: $driver.preventClamshellSleep)
+                .toggleStyle(.switch)
+                .controlSize(.small)
 
-            Toggle("开机自动静默启动", isOn: Binding(
+            Divider().opacity(0.2)
+
+            Toggle("仅合盖时接管指示灯", isOn: $driver.lidOnly)
+                .toggleStyle(.switch)
+                .controlSize(.small)
+
+            Divider().opacity(0.2)
+
+            Toggle("开机自启", isOn: Binding(
                 get: { app.autoStart },
                 set: { app.setAutoStart($0) }
             ))
-            .font(.callout)
+            .toggleStyle(.switch)
+            .controlSize(.small)
 
-            Text("关闭主窗口后自动驻留顶部菜单栏，不中断控灯；在菜单栏右键选择「完全退出」时同步恢复合盖休眠与原生充电灯。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            Divider().opacity(0.2)
 
-            Spacer(minLength: 0)
+            HStack {
+                Text("系统权限")
+                Spacer()
+                if driver.hasPrivilege {
+                    HStack(spacing: 4) {
+                        Image(systemName: "checkmark.circle.fill")
+                        Text("已授权")
+                    }
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.green)
+                } else {
+                    Button(action: {
+                        driver.setupPrivilege { _, msg in
+                            app.showToast(msg)
+                        }
+                    }) {
+                        Text("点击授权")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 4)
+                    }
+                    .buttonStyle(.plain)
+                    .liquidGlassPill(tint: .orange)
+                }
+            }
         }
+        .font(.callout)
         .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
         .liquidGlassCard(cornerRadius: 18)
     }
 
     private var agentsCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Label("主流 Coding Agent 一键接入", systemImage: "puzzlepiece.extension.fill")
-                        .font(.headline)
-                    Text("使用 macOS 原生 /usr/bin/python3 零阻塞上报，无需配置 Node PATH")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+                Text("Agent 接入")
+                    .font(.subheadline.weight(.semibold))
                 Spacer()
                 Button(action: {
                     integrations.installAll()
-                    app.showToast("已一键接入全部检测到的主流 Agent！")
+                    app.showToast("已接入全部检测到的 Agent")
                 }) {
-                    Label("一键接入全部", systemImage: "sparkles")
+                    Text("一键接入")
                         .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 4)
                 }
                 .buttonStyle(.plain)
                 .liquidGlassPill(tint: .accentColor)
             }
 
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 8) {
                 ForEach(integrations.items) { item in
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text(item.name).font(.subheadline.weight(.semibold))
-                            Spacer()
-                            if item.detected {
-                                Text("已检测")
-                                    .font(.caption2)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(Color.secondary.opacity(0.16), in: Capsule())
-                            }
-                            Text(item.installed ? "已接入" : "未接入")
-                                .font(.caption2.weight(.semibold))
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2)
-                                .background((item.installed ? Color.green : Color.gray).opacity(0.2), in: Capsule())
-                                .foregroundStyle(item.installed ? .green : .secondary)
-                        }
-                        Text(item.description)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-
-                        HStack {
-                            Text(item.events.joined(separator: " · "))
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                            Spacer()
+                    HStack {
+                        Text(item.name)
+                            .font(.callout.weight(.medium))
+                            .lineLimit(1)
+                        Spacer()
+                        Button(action: {
                             if item.installed {
-                                Button("移除") {
-                                    integrations.uninstall(id: item.id)
-                                    app.showToast("已移除 \(item.name)")
-                                }
-                                .buttonStyle(.borderless)
-                                .font(.caption)
+                                integrations.uninstall(id: item.id)
+                                app.showToast("已移除 \(item.name)")
                             } else {
-                                Button("一键接入") {
-                                    integrations.install(id: item.id)
-                                    app.showToast("已接入 \(item.name)")
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.mini)
+                                integrations.install(id: item.id)
+                                app.showToast("已接入 \(item.name)")
                             }
+                        }) {
+                            Text(item.installed ? "已接入" : "接入")
+                                .font(.caption.weight(.medium))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
                         }
+                        .buttonStyle(.plain)
+                        .liquidGlassPill(tint: item.installed ? .green : nil)
                     }
-                    .padding(12)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
                     .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
+                            .strokeBorder(Color.white.opacity(0.07), lineWidth: 1)
                     )
                 }
             }
@@ -558,98 +447,43 @@ struct ContentView: View {
         .liquidGlassCard(cornerRadius: 18)
     }
 
-    private var logsCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("实时状态事件流（优先级：报错 > 等待决策 > 运行中 > 已完成 > 空闲）")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-
-            if engine.logs.isEmpty {
-                Text("暂无事件，点击上方「实时试灯」或运行已接入的 Agent 即可实时看到状态上报")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.vertical, 12)
-            } else {
-                VStack(spacing: 4) {
-                    ForEach(engine.logs.prefix(8)) { log in
-                        HStack {
-                            Text(timeStr(log.timestamp))
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(.secondary)
-                            Text(log.agent)
-                                .font(.caption2.monospaced().weight(.semibold))
-                                .foregroundStyle(Color.accentColor)
-                            Text(log.state.rawValue)
-                                .font(.caption2.monospaced())
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 1)
-                                .background(stateTint(log.state).opacity(0.2), in: Capsule())
-                                .foregroundStyle(stateTint(log.state))
-                            if !log.detail.isEmpty {
-                                Text(log.detail).font(.caption2).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                        }
-                    }
-                }
-            }
-        }
-        .padding(16)
-        .liquidGlassCard(cornerRadius: 18)
-    }
-
-    /// Authentic Apple MagSafe 3 calibrated LED primary color (pure uniform color, no white core)
     private func magsafePrimaryColor(for c: MagSafeColor) -> Color {
         switch c {
         case .green:
-            return Color(red: 0.16, green: 0.89, blue: 0.36) // Apple MagSafe 3 Emerald
+            return Color(red: 0.16, green: 0.89, blue: 0.36)
         case .orange:
-            return Color(red: 1.00, green: 0.54, blue: 0.04) // Apple MagSafe 3 Deep Amber
+            return Color(red: 1.00, green: 0.54, blue: 0.04)
         case .off:
             return Color(white: 0.13)
         case .system:
             return Color(white: 0.46)
         }
     }
-
-    private func stateTint(_ st: AgentLightState) -> Color {
-        switch st {
-        case .idle: return .gray
-        case .working: return .green
-        case .waiting: return .orange
-        case .done: return .teal
-        case .error: return .red
-        }
-    }
-
-    private func timeStr(_ d: Date) -> String {
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm:ss"
-        return f.string(from: d)
-    }
 }
 
-// MARK: - Native AppKit Delegate (Menu Bar + HIG Window)
+// MARK: - Native AppKit Delegate (Menu Bar + Signal Safety + HIG Window)
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var controller: AppController?
     private var statusItem: NSStatusItem?
     private var window: NSWindow?
+    private var sigTermSource: DispatchSourceSignal?
+    private var sigIntSource: DispatchSourceSignal?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // Single-instance guard: focus existing app instead of spawning a duplicate daemon
         if let bundleId = Bundle.main.bundleIdentifier {
             let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleId)
                 .filter { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
             if let existing = others.first {
-                existing.activate(options: [.activateAllWindows])
+                existing.activate()
                 NSApp.terminate(nil)
                 return
             }
         }
 
         NSApp.setActivationPolicy(.accessory)
+        setupMainMenu()
+
         let ctrl = AppController()
         controller = ctrl
         ctrl.onMenuRefresh = { [weak self] in
@@ -658,8 +492,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
         }
 
+        installSignalHandlers()
         setupMenuBar()
-        showWindow()
+
+        let launchedHidden = CommandLine.arguments.contains("--hidden")
+        if !launchedHidden {
+            showWindow()
+        }
+
+        // First-run onboarding: deterministically verify privilege on hwQueue before prompting once
+        if !launchedHidden {
+            ctrl.driver.promptPrivilegeIfNeeded { _, msg in
+                ctrl.showToast(msg)
+            }
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -676,6 +522,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return false
     }
 
+    private func installSignalHandlers() {
+        signal(SIGTERM, SIG_IGN)
+        signal(SIGINT, SIG_IGN)
+
+        let termSrc = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        termSrc.setEventHandler { [weak self] in
+            self?.controller?.shutdown()
+            exit(0)
+        }
+        termSrc.resume()
+        sigTermSource = termSrc
+
+        let intSrc = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
+        intSrc.setEventHandler { [weak self] in
+            self?.controller?.shutdown()
+            exit(0)
+        }
+        intSrc.resume()
+        sigIntSource = intSrc
+    }
+
+    /// Enables native ⌘W (close window to tray) and ⌘Q (quit cleanly) shortcuts in accessory mode
+    private func setupMainMenu() {
+        let mainMenu = NSMenu()
+        let appMenuItem = NSMenuItem()
+        mainMenu.addItem(appMenuItem)
+
+        let appMenu = NSMenu()
+        let closeItem = NSMenuItem(title: "关闭窗口", action: #selector(closeActiveWindow), keyEquivalent: "w")
+        closeItem.target = self
+        appMenu.addItem(closeItem)
+        appMenu.addItem(.separator())
+
+        let quitItem = NSMenuItem(title: "退出 AgentGlow", action: #selector(quitApp), keyEquivalent: "q")
+        quitItem.target = self
+        appMenu.addItem(quitItem)
+
+        appMenuItem.submenu = appMenu
+        NSApp.mainMenu = mainMenu
+    }
+
     private func setupMenuBar() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         refreshMenuBar()
@@ -685,12 +572,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard let controller = controller, let button = statusItem?.button else { return }
         let st = controller.engine.effectiveState
         let dotColor: NSColor
-        switch st {
-        case .idle: dotColor = .systemGray
-        case .working: dotColor = .systemGreen
-        case .waiting: dotColor = .systemOrange
-        case .done: dotColor = .systemTeal
-        case .error: dotColor = .systemRed
+        if !controller.driver.hardwareActive {
+            dotColor = .systemGray
+        } else {
+            switch st {
+            case .idle: dotColor = .systemGray
+            case .working: dotColor = .systemGreen
+            case .waiting: dotColor = .systemOrange
+            case .done: dotColor = .systemTeal
+            case .error: dotColor = .systemRed
+            }
         }
 
         let img = NSImage(size: NSSize(width: 14, height: 14), flipped: false) { rect in
@@ -700,37 +591,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         img.isTemplate = false
         button.image = img
-        button.toolTip = "AgentGlow — \(st.displayName)"
+        button.toolTip = "AgentGlow"
 
         let menu = NSMenu()
-        let statusEntry = NSMenuItem(title: "状态：\(st.displayName)", action: nil, keyEquivalent: "")
-        statusEntry.isEnabled = false
-        menu.addItem(statusEntry)
-        menu.addItem(.separator())
-
-        let openItem = NSMenuItem(title: "打开 AgentGlow 控制台", action: #selector(showWindow), keyEquivalent: "o")
+        let openItem = NSMenuItem(title: "打开 AgentGlow", action: #selector(showWindow), keyEquivalent: "o")
         openItem.target = self
         menu.addItem(openItem)
 
-        let toggleTitle = controller.driver.hardwareActive ? "✓ 已开启接管（点击停止）" : "开启光源接管"
+        let toggleTitle = controller.driver.hardwareActive ? "停止接管" : "开启接管"
         let toggleItem = NSMenuItem(title: toggleTitle, action: #selector(toggleHardware), keyEquivalent: "")
         toggleItem.target = self
         menu.addItem(toggleItem)
 
-        let resetItem = NSMenuItem(title: "归还系统默认灯效", action: #selector(resetState), keyEquivalent: "")
+        let resetItem = NSMenuItem(title: "重置指示灯", action: #selector(resetState), keyEquivalent: "")
         resetItem.target = self
         menu.addItem(resetItem)
 
         menu.addItem(.separator())
-        let quitItem = NSMenuItem(title: "完全退出（恢复休眠与充电灯）", action: #selector(quitApp), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: "退出 AgentGlow", action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
 
         statusItem?.menu = menu
     }
 
+    @objc private func closeActiveWindow() {
+        window?.orderOut(nil)
+    }
+
     @objc private func showWindow() {
         guard let controller = controller else { return }
+        controller.driver.refreshPrivilegeAndSleepStatus()
+        controller.integrations.refresh()
+
         if window == nil {
             let view = ContentView(
                 app: controller,
@@ -745,14 +638,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             win.titlebarAppearsTransparent = true
             win.appearance = NSAppearance(named: .darkAqua)
             win.backgroundColor = NSColor(red: 0.04, green: 0.045, blue: 0.055, alpha: 1.0)
-            win.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
-            win.setContentSize(NSSize(width: 880, height: 700))
+            win.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
             win.center()
             win.delegate = self
             win.isReleasedWhenClosed = false
             self.window = win
         }
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.activate()
         window?.makeKeyAndOrderFront(nil)
     }
 

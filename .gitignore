@@ -7,8 +7,6 @@
 dist/
 dist-native/
 out/
-native/windows/bin/
-native/windows/obj/
 
 # Local dev workspace files (excluded from AgentGlow repository)
 node_modules/
