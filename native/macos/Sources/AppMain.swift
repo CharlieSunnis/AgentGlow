@@ -160,21 +160,31 @@ struct ContentView: View {
             }
         }
         .frame(minWidth: 840, minHeight: 650)
+        .preferredColorScheme(.dark)
     }
 
     private var ambientBackdrop: some View {
         ZStack {
-            Color(NSColor.windowBackgroundColor)
+            // Deep Apple Pro obsidian dark canvas
+            LinearGradient(
+                colors: [
+                    Color(red: 0.04, green: 0.045, blue: 0.055),
+                    Color(red: 0.025, green: 0.027, blue: 0.032)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
             RadialGradient(
                 colors: [
-                    swiftColor(for: driver.liveLedColor).opacity(driver.liveLedColor == .off ? 0.04 : 0.20),
+                    magsafePrimaryColor(for: driver.liveLedColor)
+                        .opacity(driver.liveLedColor == .off ? 0.02 : (driver.liveLedColor == .system ? 0.06 : 0.22)),
                     Color.clear
                 ],
-                center: .topLeading,
-                startRadius: 20,
-                endRadius: 520
+                center: UnitPoint(x: 0.14, y: 0.18),
+                startRadius: 16,
+                endRadius: 480
             )
-            .animation(.easeInOut(duration: 0.25), value: driver.liveLedColor)
+            .animation(.easeInOut(duration: 0.45), value: driver.liveLedColor)
         }
         .ignoresSafeArea()
     }
@@ -215,27 +225,58 @@ struct ContentView: View {
     private var heroCard: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 18) {
-                // Single-source-of-truth synced MagSafe 3 orb
-                VStack(spacing: 6) {
+                // Single-source-of-truth synced Apple MagSafe 3 optical LED jewel
+                VStack(spacing: 7) {
+                    let isLit = (driver.liveLedColor == .green || driver.liveLedColor == .orange)
+                    let primary = magsafePrimaryColor(for: driver.liveLedColor)
+                    let core = magsafeCoreColor(for: driver.liveLedColor)
+
                     ZStack {
+                        // Recessed anodized MagSafe 3 connector housing
                         RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .fill(Color.black.opacity(0.62))
-                            .frame(width: 64, height: 64)
+                            .fill(
+                                LinearGradient(
+                                    colors: [Color(white: 0.12), Color(white: 0.05)],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
+                            .frame(width: 68, height: 68)
                             .overlay(
                                 RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                    .strokeBorder(Color.white.opacity(0.16), lineWidth: 1)
+                                    .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
                             )
+
+                        // Layer 1: Soft outer optical bloom
                         Circle()
-                            .fill(swiftColor(for: driver.liveLedColor))
-                            .frame(width: 18, height: 18)
-                            .shadow(
-                                color: driver.liveLedColor == .off
-                                    ? .clear
-                                    : swiftColor(for: driver.liveLedColor).opacity(0.9),
-                                radius: 12
+                            .fill(primary)
+                            .frame(width: 42, height: 42)
+                            .blur(radius: 14)
+                            .opacity(isLit ? 0.65 : (driver.liveLedColor == .system ? 0.18 : 0.0))
+
+                        // Layer 2: Diffused LED lens body
+                        Circle()
+                            .fill(
+                                RadialGradient(
+                                    colors: [core, primary, primary.opacity(0.75)],
+                                    center: .center,
+                                    startRadius: 1,
+                                    endRadius: 10
+                                )
                             )
-                            .animation(.easeOut(duration: 0.08), value: driver.liveLedColor)
+                            .frame(width: 17, height: 17)
+                            .shadow(color: isLit ? primary.opacity(0.85) : .clear, radius: 8)
+                            .opacity(driver.liveLedColor == .off ? 0.22 : 1.0)
+
+                        // Layer 3: Subtle incandescent pinhole core
+                        Circle()
+                            .fill(core)
+                            .frame(width: 6, height: 6)
+                            .blur(radius: 1.2)
+                            .opacity(isLit ? 0.92 : 0.0)
                     }
+                    .animation(.easeInOut(duration: 0.26), value: driver.liveLedColor)
+
                     Text("物理灯同步")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
@@ -518,12 +559,31 @@ struct ContentView: View {
         .liquidGlassCard(cornerRadius: 18)
     }
 
-    private func swiftColor(for c: MagSafeColor) -> Color {
+    /// Authentic Apple MagSafe 3 calibrated LED primary color
+    private func magsafePrimaryColor(for c: MagSafeColor) -> Color {
         switch c {
-        case .green: return .green
-        case .orange: return .orange
-        case .off: return Color.gray.opacity(0.22)
-        case .system: return Color.gray.opacity(0.65)
+        case .green:
+            return Color(red: 0.16, green: 0.89, blue: 0.36) // Apple MagSafe 3 Emerald
+        case .orange:
+            return Color(red: 1.00, green: 0.54, blue: 0.04) // Apple MagSafe 3 Deep Amber
+        case .off:
+            return Color(white: 0.16)
+        case .system:
+            return Color(white: 0.46)
+        }
+    }
+
+    /// Incandescent inner core highlight for optical depth
+    private func magsafeCoreColor(for c: MagSafeColor) -> Color {
+        switch c {
+        case .green:
+            return Color(red: 0.82, green: 1.00, blue: 0.86)
+        case .orange:
+            return Color(red: 1.00, green: 0.88, blue: 0.60)
+        case .off:
+            return Color(white: 0.22)
+        case .system:
+            return Color(white: 0.62)
         }
     }
 
@@ -644,6 +704,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             win.title = "AgentGlow"
             win.titleVisibility = .hidden
             win.titlebarAppearsTransparent = true
+            win.appearance = NSAppearance(named: .darkAqua)
+            win.backgroundColor = NSColor(red: 0.04, green: 0.045, blue: 0.055, alpha: 1.0)
             win.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
             win.setContentSize(NSSize(width: 880, height: 700))
             win.center()
