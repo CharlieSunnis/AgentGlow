@@ -9,6 +9,7 @@
     <Nullable>enable</Nullable>
     <AssemblyName>AgentGlow</AssemblyName>
     <RootNamespace>AgentGlow.Windows</RootNamespace>
+    <ApplicationIcon>AppIcon.ico</ApplicationIcon>
     <PublishSingleFile>true</PublishSingleFile>
     <SelfContained>true</SelfContained>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>

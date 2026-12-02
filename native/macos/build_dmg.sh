@@ -32,7 +32,10 @@ swiftc -O -swift-version 5 -target arm64-apple-macos14.0 \
   "${SOURCES[@]}" -o "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 chmod +x "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 
-echo "3) Writing Info.plist..."
+echo "3) Writing Info.plist & bundling AppIcon.icns..."
+if [ -f "$MAC_DIR/Resources/AppIcon.icns" ]; then
+  cp "$MAC_DIR/Resources/AppIcon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
+fi
 cat << 'EOF' > "$APP_BUNDLE/Contents/Info.plist"
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -42,6 +45,8 @@ cat << 'EOF' > "$APP_BUNDLE/Contents/Info.plist"
   <string>zh_CN</string>
   <key>CFBundleExecutable</key>
   <string>AgentGlow</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
   <string>com.agentglow.macos</string>
   <key>CFBundleInfoDictionaryVersion</key>
