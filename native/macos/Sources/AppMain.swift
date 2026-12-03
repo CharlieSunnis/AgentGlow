@@ -140,6 +140,8 @@ final class AppController: ObservableObject {
     let engine = AgentStateEngine()
     let driver = MagSafeDriver()
     let integrations = AgentIntegrationManager()
+    let patternStore = PatternStore.shared
+    let patternEditor: PatternEditorController
     let server: LocalHookServer
     let workbuddyProbe: WorkBuddyDesktopProbe
 
@@ -160,6 +162,7 @@ final class AppController: ObservableObject {
     @Published var uiNow: Date = Date()
     @Published var hoveredAgentId: String?
     @Published var workbuddyExpanded: Bool = true
+    @Published var showingPatternEditor: Bool = false
 
     // Two-phase physical MagSafe optical state: fade-out -> switch color -> fade-in
     @Published var visualLedColor: MagSafeColor = .system
@@ -175,6 +178,7 @@ final class AppController: ObservableObject {
     var onRequestQuit: (() -> Void)?
 
     init() {
+        self.patternEditor = PatternEditorController(store: PatternStore.shared, driver: driver)
         self.server = LocalHookServer(engine: engine, port: 4789)
         self.workbuddyProbe = WorkBuddyDesktopProbe(engine: engine)
         self.workbuddyDesktopInstalled = WorkBuddyDesktopProbe.isInstalled()
@@ -183,6 +187,13 @@ final class AppController: ObservableObject {
         }
         if #available(macOS 13.0, *) {
             self.autoStart = SMAppService.mainApp.status == .enabled
+        }
+
+        patternStore.onPatternsChanged = { [weak self] nextMap in
+            self?.driver.reloadPatterns(nextMap)
+        }
+        patternEditor.onToast = { [weak self] msg in
+            self?.showToast(msg)
         }
 
         driver.$liveLedColor
@@ -279,8 +290,21 @@ final class AppController: ObservableObject {
             }
         } else {
             hoveredAgentId = nil
+            if showingPatternEditor {
+                closePatternEditor()
+            }
         }
         updateUiClockTimer()
+    }
+
+    func openPatternEditor() {
+        showingPatternEditor = true
+        patternEditor.open()
+    }
+
+    func closePatternEditor() {
+        patternEditor.close()
+        showingPatternEditor = false
     }
 
     func launchAgent(_ row: AgentRowModel) {
@@ -423,7 +447,7 @@ final class AppController: ObservableObject {
         if next == .off {
             isVisuallyLit = false
             // Keep visualLedColor unchanged so emerald/amber smoothly breathes down to dark.
-            withAnimation(.easeOut(duration: 0.17)) {
+            withAnimation(.easeOut(duration: MagSafeOptics.fadeOutToDark)) {
                 visualLedOpacity = 0.0
             }
             return
@@ -434,21 +458,21 @@ final class AppController: ObservableObject {
 
         if needsTwoPhase {
             isVisuallyLit = false
-            withAnimation(.easeOut(duration: 0.11)) {
+            withAnimation(.easeOut(duration: MagSafeOptics.twoPhaseFadeOut)) {
                 visualLedOpacity = 0.0
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + MagSafeOptics.twoPhaseSwitchDelay) { [weak self] in
                 guard let self = self, gen == self.ledTransitionGen else { return }
                 self.visualLedColor = next
                 self.isVisuallyLit = (next != .system)
-                withAnimation(.easeIn(duration: 0.17)) {
+                withAnimation(.easeIn(duration: MagSafeOptics.fadeInFromDark)) {
                     self.visualLedOpacity = targetOpacity
                 }
             }
         } else {
             visualLedColor = next
             isVisuallyLit = (next != .system)
-            withAnimation(.easeIn(duration: 0.17)) {
+            withAnimation(.easeIn(duration: MagSafeOptics.fadeInFromDark)) {
                 visualLedOpacity = targetOpacity
             }
         }
@@ -492,6 +516,7 @@ final class AppController: ObservableObject {
     func shutdown() {
         guard !didShutdown else { return }
         didShutdown = true
+        patternEditor.close()
         uiClockTimer?.invalidate()
         uiClockTimer = nil
         driver.shutdownSync()
@@ -503,7 +528,7 @@ final class AppController: ObservableObject {
 
 // MARK: - Apple Liquid Glass Modifiers
 
-private struct LiquidGlassCardModifier: ViewModifier {
+struct LiquidGlassCardModifier: ViewModifier {
     var cornerRadius: CGFloat = 15
 
     func body(content: Content) -> some View {
@@ -521,7 +546,7 @@ private struct LiquidGlassCardModifier: ViewModifier {
     }
 }
 
-private struct LiquidGlassPillModifier: ViewModifier {
+struct LiquidGlassPillModifier: ViewModifier {
     var tint: Color?
 
     func body(content: Content) -> some View {
@@ -540,7 +565,7 @@ private struct LiquidGlassPillModifier: ViewModifier {
     }
 }
 
-private extension View {
+extension View {
     func liquidGlassCard(cornerRadius: CGFloat = 15) -> some View {
         modifier(LiquidGlassCardModifier(cornerRadius: cornerRadius))
     }
@@ -557,27 +582,39 @@ struct PopoverContentView: View {
     @ObservedObject var engine: AgentStateEngine
     @ObservedObject var driver: MagSafeDriver
     @ObservedObject var integrations: AgentIntegrationManager
+    @ObservedObject var patternEditor: PatternEditorController
     @ObservedObject var l10n: L10n = L10n.shared
 
     var body: some View {
         let _ = l10n.preference
-        let model = app.buildAgentRows()
 
-        VStack(alignment: .leading, spacing: 11) {
-            if driver.isRunningFromDiskImage {
-                warningBanner(L10n.tr(
-                    "请先将 AgentGlow 拖入「应用程序」文件夹后再运行",
-                    "Move AgentGlow to Applications before running"
-                ))
-            }
-            if let hwErr = driver.hardwareError {
-                warningBanner(hwErr)
-            }
+        Group {
+            if app.showingPatternEditor {
+                PatternEditorView(
+                    editor: patternEditor,
+                    store: app.patternStore,
+                    driver: driver,
+                    onBack: { app.closePatternEditor() }
+                )
+            } else {
+                let model = app.buildAgentRows()
+                VStack(alignment: .leading, spacing: 11) {
+                    if driver.isRunningFromDiskImage {
+                        warningBanner(L10n.tr(
+                            "请先将 AgentGlow 拖入「应用程序」文件夹后再运行",
+                            "Move AgentGlow to Applications before running"
+                        ))
+                    }
+                    if let hwErr = driver.hardwareError {
+                        warningBanner(hwErr)
+                    }
 
-            heroCard(activeCount: model.activeCount)
-            agentsMonitorCard(rows: model.rows)
-            settingsCard
-            footerBar
+                    heroCard(activeCount: model.activeCount)
+                    agentsMonitorCard(rows: model.rows)
+                    settingsCard
+                    footerBar
+                }
+            }
         }
         .padding(14)
         .frame(width: 380, alignment: .topLeading)
@@ -599,7 +636,10 @@ struct PopoverContentView: View {
     }
 
     private var ambientBackdrop: some View {
-        ZStack {
+        let activeColor = app.showingPatternEditor ? patternEditor.previewLedColor : app.visualLedColor
+        let activeOpacity = app.showingPatternEditor ? patternEditor.previewLedOpacity : app.visualLedOpacity
+
+        return ZStack {
             LinearGradient(
                 colors: [
                     Color(red: 0.045, green: 0.050, blue: 0.062).opacity(0.72),
@@ -610,8 +650,8 @@ struct PopoverContentView: View {
             )
             RadialGradient(
                 colors: [
-                    magsafePrimaryColor(for: app.visualLedColor)
-                        .opacity(app.visualLedColor == .system ? 0.04 : 0.22 * app.visualLedOpacity),
+                    magsafePrimaryColor(for: activeColor)
+                        .opacity(activeColor == .system ? 0.04 : 0.22 * activeOpacity),
                     Color.clear
                 ],
                 center: UnitPoint(x: 0.16, y: 0.10),
@@ -1126,15 +1166,15 @@ struct PopoverContentView: View {
     }
 
     private var footerBar: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 4) {
             Button(action: {
                 engine.clearAll()
                 app.showToast(L10n.tr("指示灯已重置", "LED reset"))
             }) {
-                Label(L10n.tr("重置灯效", "Reset LED"), systemImage: "arrow.counterclockwise")
+                Label(L10n.tr("重置灯效", "Reset"), systemImage: "arrow.counterclockwise")
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(engine.sessions.isEmpty ? .tertiary : .secondary)
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, 6)
                     .padding(.vertical, 5)
             }
             .buttonStyle(.plain)
@@ -1149,13 +1189,25 @@ struct PopoverContentView: View {
                     Label(L10n.tr("清除授权", "Revoke"), systemImage: "key.slash")
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(.secondary)
-                        .padding(.horizontal, 8)
+                        .padding(.horizontal, 6)
                         .padding(.vertical, 5)
                 }
                 .buttonStyle(.plain)
             }
 
-            Spacer()
+            Button(action: {
+                app.openPatternEditor()
+            }) {
+                Label(L10n.tr("自定义灯效", "Patterns"), systemImage: "sparkles")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 5)
+            }
+            .buttonStyle(.plain)
+            .help(L10n.tr("自定义闪烁模式与提示灯语", "Customize LED blink patterns"))
+
+            Spacer(minLength: 4)
 
             Button(action: {
                 app.onRequestQuit?()
@@ -1163,7 +1215,7 @@ struct PopoverContentView: View {
                 Label(L10n.tr("退出", "Quit"), systemImage: "power")
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, 6)
                     .padding(.vertical, 5)
             }
             .buttonStyle(.plain)
@@ -1332,7 +1384,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             app: controller,
             engine: controller.engine,
             driver: controller.driver,
-            integrations: controller.integrations
+            integrations: controller.integrations,
+            patternEditor: controller.patternEditor
         )
         let hosting = NSHostingController(rootView: view)
         // Prevent NSPopover's dynamic 13pt arrow safe-area inset from shifting SwiftUI layout on open.
@@ -1453,7 +1506,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let gen = statusTransitionGen
 
         if next == .off || next == .system {
-            animateStatusIntensity(to: 0.0, duration: 0.17, gen: gen) { [weak self] in
+            animateStatusIntensity(to: 0.0, duration: MagSafeOptics.fadeOutToDark, gen: gen) { [weak self] in
                 guard let self, gen == self.statusTransitionGen else { return }
                 if next == .system {
                     self.statusLitColor = .system
@@ -1464,14 +1517,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         let needsTwoPhase = statusLitIntensity > 0.05 && statusLitColor != next
         if needsTwoPhase {
-            animateStatusIntensity(to: 0.0, duration: 0.11, gen: gen) { [weak self] in
+            animateStatusIntensity(to: 0.0, duration: MagSafeOptics.twoPhaseFadeOut, gen: gen) { [weak self] in
                 guard let self, gen == self.statusTransitionGen else { return }
                 self.statusLitColor = next
-                self.animateStatusIntensity(to: 1.0, duration: 0.17, gen: gen)
+                self.animateStatusIntensity(to: 1.0, duration: MagSafeOptics.fadeInFromDark, gen: gen)
             }
         } else {
             statusLitColor = next
-            animateStatusIntensity(to: 1.0, duration: 0.17, gen: gen)
+            animateStatusIntensity(to: 1.0, duration: MagSafeOptics.fadeInFromDark, gen: gen)
         }
     }
 

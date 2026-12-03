@@ -54,6 +54,7 @@ final class AgentIntegrationManager: ObservableObject {
         if items.contains(where: { $0.installed }) || fm.fileExists(atPath: reporterPath) {
             ensureReporter()
         }
+        upgradeAntigravityHooksIfNeeded()
     }
 
     func refresh() {
@@ -157,9 +158,18 @@ final class AgentIntegrationManager: ObservableObject {
             var json: [String: Any] = [:]
             if let err = loadJson(antigravityPath, into: &json) { return err }
             var group: [String: Any] = (json["agentglow"] as? [String: Any]) ?? [:]
+            let decisionMatcher = "ask_question|ask_user_question|notify_user|request_user_input"
             group["enabled"] = true
             group["PreInvocation"] = [["type": "command", "command": cmd("antigravity", "working", "empty"), "timeout": 5]]
             group["PostInvocation"] = [["type": "command", "command": cmd("antigravity", "working", "empty"), "timeout": 5]]
+            group["PreToolUse"] = [[
+                "matcher": decisionMatcher,
+                "hooks": [["type": "command", "command": cmd("antigravity", "waiting", "gemini"), "timeout": 5]]
+            ]]
+            group["PostToolUse"] = [[
+                "matcher": decisionMatcher,
+                "hooks": [["type": "command", "command": cmd("antigravity", "working", "empty"), "timeout": 5]]
+            ]]
             group["Stop"] = [["type": "command", "command": cmd("antigravity", "done", "empty"), "timeout": 5]]
             json["agentglow"] = group
             result = writeJson(antigravityPath, json) ? nil : writeFailMsg(antigravityPath)
@@ -434,6 +444,17 @@ echo "完成。重启 DeepSeek Harness 后状态灯即可生效。"
         refresh()
     }
 
+    private func upgradeAntigravityHooksIfNeeded() {
+        guard fm.fileExists(atPath: antigravityPath) else { return }
+        var json: [String: Any] = [:]
+        guard loadJson(antigravityPath, into: &json) == nil,
+              let group = json["agentglow"] as? [String: Any],
+              group["PreToolUse"] == nil || group["PostToolUse"] == nil else {
+            return
+        }
+        _ = install(id: "antigravity")
+    }
+
     private func cmd(_ agent: String, _ state: String, _ fmt: String) -> String {
         let quoted = reporterPath.contains(" ") ? "\"\(reporterPath)\"" : reporterPath
         return "/usr/bin/python3 \(quoted) \(agent) \(state) \(fmt)"
@@ -495,15 +516,23 @@ session = str(
     or "default"
 )
 ntype = str(data.get("notification_type") or data.get("type") or "")
-detail = str(data.get("hookEventName") or data.get("hook_event_name") or ntype or "")
+ev_name = str(data.get("hookEventName") or data.get("hook_event_name") or "")
+tool_call = data.get("toolCall") if isinstance(data.get("toolCall"), dict) else {}
+tool_name = str(tool_call.get("name") or data.get("tool_name") or "")
+detail = str(tool_name or ev_name or ntype or "")
 skip_send = False
 
 # Never report idle: the engine deletes the whole session, erasing a live run.
 if ntype in ("idle_prompt", "auth_success"):
     skip_send = True
-# Antigravity Stop also fires before the agent is fully idle.
+# Antigravity Stop also fires before the agent is fully idle; map ERROR stop to error state.
 elif state == "done" and data.get("fullyIdle") is False:
     skip_send = True
+elif state == "done" and str(data.get("terminationReason") or "").upper() == "ERROR":
+    state = "error"
+# Interactive user-decision tools (e.g. ask_question / AskUserQuestion) mean waiting for human decision.
+elif state == "working" and ev_name == "PreToolUse" and tool_name in ("AskUserQuestion", "ask_question", "ask_user_question", "notify_user", "request_user_input"):
+    state = "waiting"
 # Only real permission/input requests mean waiting.
 elif state == "waiting" and ntype and ntype not in ("permission_prompt", "agent_needs_input", "ToolPermission"):
     skip_send = True

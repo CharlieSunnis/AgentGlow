@@ -5,8 +5,8 @@ ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 MAC_DIR="$ROOT_DIR/native/macos"
 OUT_DIR="$ROOT_DIR/dist-native"
 APP_NAME="AgentGlow"
-VERSION="1.0.1"
-BUILD_NUMBER="2"
+VERSION="1.0.2"
+BUILD_NUMBER="3"
 APP_BUNDLE="$OUT_DIR/${APP_NAME}.app"
 DMG_PATH="$OUT_DIR/AgentGlow-${VERSION}-mac-arm64.dmg"
 
@@ -25,10 +25,12 @@ SOURCES=(
   "$MAC_DIR/Sources/Localization.swift"
   "$MAC_DIR/Sources/StateEngine.swift"
   "$MAC_DIR/Sources/HttpServer.swift"
+  "$MAC_DIR/Sources/CustomPatterns.swift"
   "$MAC_DIR/Sources/MagSafeDriver.swift"
   "$MAC_DIR/Sources/AgentIntegrations.swift"
   "$MAC_DIR/Sources/WorkBuddyDesktopProbe.swift"
   "$MAC_DIR/Sources/AgentIcons.swift"
+  "$MAC_DIR/Sources/PatternEditorView.swift"
   "$MAC_DIR/Sources/AppMain.swift"
 )
 

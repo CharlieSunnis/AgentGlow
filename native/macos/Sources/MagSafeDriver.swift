@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 
-enum MagSafeColor: String {
+enum MagSafeColor: String, Codable {
     case system
     case off
     case green
@@ -37,6 +37,8 @@ final class MagSafeDriver: ObservableObject {
 
     private var currentState: AgentLightState = .idle
     private var forcePreview: Bool = false
+    private var editorOverridePattern: [(MagSafeColor, Double)]?
+    private var activePatterns: [AgentLightState: [(MagSafeColor, Double)]] = MagSafeDriver.defaultPatterns
     private var lastHwColor: MagSafeColor?
     private var stepIndex: Int = 0
     private var loopGeneration: Int = 0
@@ -53,7 +55,7 @@ final class MagSafeDriver: ObservableObject {
 
     // Generous dwell times (>=350ms) strictly chained AFTER each SMC write completes.
     // All active patterns avoid macOS native solid charging LEDs and pure-amber fault blinks.
-    static let patterns: [AgentLightState: [(MagSafeColor, Double)]] = [
+    static let defaultPatterns: [AgentLightState: [(MagSafeColor, Double)]] = [
         .idle: [(.system, 1.5)],
         .working: [
             (.green, 0.42),
@@ -91,6 +93,7 @@ final class MagSafeDriver: ObservableObject {
         let defaults = UserDefaults.standard
         self.lidOnly = defaults.object(forKey: "lidOnly") as? Bool ?? true
         self.preventClamshellSleep = defaults.object(forKey: "preventClamshellSleep") as? Bool ?? true
+        self.activePatterns = PatternStore.shared.driverPatternMap()
 
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification,
@@ -237,6 +240,38 @@ final class MagSafeDriver: ObservableObject {
         }
     }
 
+    func reloadPatterns(_ next: [AgentLightState: [(MagSafeColor, Double)]]) {
+        activePatterns = next
+        if hardwareActive && currentState != .idle && editorOverridePattern == nil {
+            restartPatternLoop()
+        }
+    }
+
+    /// Drives the physical MagSafe LED with an in-progress custom pattern from the editor
+    /// without mutating AgentStateEngine or clamshell sleep settings.
+    func setEditorHardwarePreview(_ steps: [(MagSafeColor, Double)]?) {
+        if let steps, !steps.isEmpty {
+            editorOverridePattern = steps
+            lastHwColor = nil
+            restartPatternLoop()
+        } else if editorOverridePattern != nil {
+            editorOverridePattern = nil
+            lastHwColor = nil
+            if hardwareActive {
+                restartPatternLoop()
+            } else {
+                loopGeneration += 1
+                liveStepDuration = 1.2
+                liveLedColor = .system
+                hwQueue.async { [weak self] in
+                    autoreleasepool {
+                        self?.writeLedSync(.system)
+                    }
+                }
+            }
+        }
+    }
+
     func updateState(_ state: AgentLightState, forcePreview: Bool) {
         guard state != currentState || forcePreview != self.forcePreview else { return }
         self.currentState = state
@@ -329,6 +364,7 @@ final class MagSafeDriver: ObservableObject {
     func stop() {
         hardwareActive = false
         forcePreview = false
+        editorOverridePattern = nil
         loopGeneration += 1
         pollTimer?.invalidate()
         pollTimer = nil
@@ -350,6 +386,7 @@ final class MagSafeDriver: ObservableObject {
         didShutdown = true
         hardwareActive = false
         forcePreview = false
+        editorOverridePattern = nil
         loopGeneration += 1
         pollTimer?.invalidate()
         pollTimer = nil
@@ -458,7 +495,7 @@ final class MagSafeDriver: ObservableObject {
         loopGeneration += 1
         let gen = loopGeneration
         stepIndex = 0
-        guard hardwareActive else {
+        guard hardwareActive || editorOverridePattern != nil else {
             liveLedColor = .system
             return
         }
@@ -466,9 +503,10 @@ final class MagSafeDriver: ObservableObject {
     }
 
     private func runNextStep(generation gen: Int) {
-        guard hardwareActive, gen == loopGeneration else { return }
+        let isEditorPreview = (editorOverridePattern != nil)
+        guard hardwareActive || isEditorPreview, gen == loopGeneration else { return }
 
-        if currentState == .idle {
+        if !isEditorPreview && currentState == .idle {
             let needWrite = (lastHwColor != .system)
             lastHwColor = .system
             hwQueue.async { [weak self] in
@@ -490,11 +528,11 @@ final class MagSafeDriver: ObservableObject {
             return
         }
 
-        let pattern = Self.patterns[currentState] ?? [(.system, 1.0)]
+        let pattern = editorOverridePattern ?? activePatterns[currentState] ?? Self.defaultPatterns[currentState] ?? [(.system, 1.0)]
         let (color, delay) = pattern[stepIndex % pattern.count]
         stepIndex = (stepIndex + 1) % pattern.count
 
-        let physicalShouldYield = lidOnly && !lidClosed && !forcePreview
+        let physicalShouldYield = !isEditorPreview && lidOnly && !lidClosed && !forcePreview
         let needSystemReset = physicalShouldYield && (lastHwColor != .system)
         if physicalShouldYield {
             lastHwColor = .system
