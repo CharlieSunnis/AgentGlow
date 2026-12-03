@@ -14,11 +14,7 @@ final class MagSafeDriver: ObservableObject {
     @Published private(set) var lidClosed: Bool = false
     @Published private(set) var onACPower: Bool = true
     @Published private(set) var hasPrivilege: Bool = false
-    @Published private(set) var sleepDisabledActual: Bool = false
     @Published private(set) var liveLedColor: MagSafeColor = .system
-    /// Duration of the current pattern step. Preview fades scale to this so a
-    /// short 0.2s beat still breathes instead of being cut off mid-animation.
-    @Published private(set) var liveStepDuration: TimeInterval = 1.5
     @Published private(set) var hardwareError: String?
 
     @Published var lidOnly: Bool {
@@ -52,6 +48,7 @@ final class MagSafeDriver: ObservableObject {
     private var caffeinateProc: Process?
     private var pollTimer: Timer?
     private var noSleepForTask: Bool = false
+    private var lastObservedSleepDisabled: Bool = false
     private var cachedPrivilege: Bool = false
     private var privilegeCheckTick: Int = 0
     private var wakeObserver: NSObjectProtocol?
@@ -204,11 +201,9 @@ final class MagSafeDriver: ObservableObject {
                 guard let self = self else { return }
                 let priv = self.checkPrivilegeSync()
                 self.cachedPrivilege = priv
-                let sleepDis = self.readActualSleepDisabledSync()
                 let closed = self.readLidClosedSync()
                 DispatchQueue.main.async {
                     if self.hasPrivilege != priv { self.hasPrivilege = priv }
-                    if self.sleepDisabledActual != sleepDis { self.sleepDisabledActual = sleepDis }
                     if self.lidClosed != closed { self.lidClosed = closed }
                 }
             }
@@ -246,7 +241,7 @@ final class MagSafeDriver: ObservableObject {
         // break out of the single-quoted printf and inject a root shell command.
         let encoded = Data((rule + "\n").utf8).base64EncodedString()
         let tmpFile = "/tmp/agentiris.sudoers.\(ProcessInfo.processInfo.processIdentifier)"
-        let shellCmd = "printf '%s' '\(encoded)' | /usr/bin/base64 -D > \(tmpFile) && chown root:wheel \(tmpFile) && chmod 0440 \(tmpFile) && /usr/sbin/visudo -cf \(tmpFile) && mv -f \(tmpFile) /etc/sudoers.d/agentiris && rm -f /etc/sudoers.d/agentglow || { rm -f \(tmpFile); exit 1; }"
+        let shellCmd = "printf '%s' '\(encoded)' | /usr/bin/base64 -D > \(tmpFile) && chown root:wheel \(tmpFile) && chmod 0440 \(tmpFile) && /usr/sbin/visudo -cf \(tmpFile) && mv -f \(tmpFile) /etc/sudoers.d/agentiris || { rm -f \(tmpFile); exit 1; }"
         let escapedShell = shellCmd
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
@@ -328,7 +323,6 @@ final class MagSafeDriver: ObservableObject {
                 restartPatternLoop()
             } else {
                 loopGeneration += 1
-                liveStepDuration = 1.2
                 liveLedColor = .system
                 hwQueue.async { [weak self] in
                     autoreleasepool {
@@ -384,8 +378,6 @@ final class MagSafeDriver: ObservableObject {
                 guard self.checkPrivilegeSync() else { return }
                 if self.readActualSleepDisabledSync() {
                     self.runSudoSync(["/usr/bin/pmset", "-a", "disablesleep", "0"])
-                    let actual = self.readActualSleepDisabledSync()
-                    DispatchQueue.main.async { self.sleepDisabledActual = actual }
                     NSLog("[AgentIris] cleared stale SleepDisabled on startup fallback")
                 }
             }
@@ -394,7 +386,7 @@ final class MagSafeDriver: ObservableObject {
 
     /// Explicitly removes the NOPASSWD sudoers rule (called from the menu bar).
     func removePrivilege(completion: @escaping (Bool, String) -> Void) {
-        let script = "do shell script \"rm -f /etc/sudoers.d/agentiris /etc/sudoers.d/agentglow\" with administrator privileges"
+        let script = "do shell script \"rm -f /etc/sudoers.d/agentiris\" with administrator privileges"
         hwQueue.async { [weak self] in
             autoreleasepool {
                 guard let self else { return }
@@ -446,7 +438,6 @@ final class MagSafeDriver: ObservableObject {
         pollTimer?.invalidate()
         pollTimer = nil
         hardwareError = nil
-        liveStepDuration = 1.2
         liveLedColor = .system
         lastHwColor = nil
         disableNoSleep()
@@ -483,11 +474,8 @@ final class MagSafeDriver: ObservableObject {
             autoreleasepool {
                 guard let self = self else { return }
                 self.runSudoSync(["/usr/bin/pmset", "-a", "disablesleep", "1"])
-                let actual = self.readActualSleepDisabledSync()
+                self.lastObservedSleepDisabled = true
                 self.startCaffeinateOnQueueIfNeeded()
-                DispatchQueue.main.async {
-                    self.sleepDisabledActual = actual
-                }
             }
         }
     }
@@ -498,10 +486,7 @@ final class MagSafeDriver: ObservableObject {
                 guard let self = self else { return }
                 self.stopCaffeinateOnQueue()
                 self.runSudoSync(["/usr/bin/pmset", "-a", "disablesleep", "0"])
-                let actual = self.readActualSleepDisabledSync()
-                DispatchQueue.main.async {
-                    self.sleepDisabledActual = actual
-                }
+                self.lastObservedSleepDisabled = false
             }
         }
     }
@@ -527,7 +512,7 @@ final class MagSafeDriver: ObservableObject {
 
     private func startPolling() {
         guard pollTimer == nil else { return }
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
+        let t = Timer.scheduledTimer(withTimeInterval: 4.0, repeats: true) { [weak self] _ in
             guard let self = self else { return }
             let acNow = Self.readOnACPowerSync()
             if acNow != self.onACPower {
@@ -542,24 +527,27 @@ final class MagSafeDriver: ObservableObject {
                     guard let self = self else { return }
                     let closed = self.readLidClosedSync()
                     self.privilegeCheckTick += 1
-                    if self.privilegeCheckTick % 10 == 1 {
+                    // Once authorized, avoid spawning `sudo -n magsafe_led read` on a timer (actual LED writes validate privilege).
+                    if !self.cachedPrivilege && self.privilegeCheckTick % 8 == 1 {
                         self.cachedPrivilege = self.checkPrivilegeSync()
                     }
                     let priv = self.cachedPrivilege
-                    var sleepDis = self.readActualSleepDisabledSync()
 
-                    // Self-heal only while a task is actually running on AC power;
-                    // if on battery and somehow SleepDisabled=1, force-clear it immediately.
-                    if wantsNoSleep && priv && !sleepDis {
-                        self.runSudoSync(["/usr/bin/pmset", "-a", "disablesleep", "1"])
-                        sleepDis = self.readActualSleepDisabledSync()
-                    } else if !wantsNoSleep && priv && sleepDis {
-                        self.stopCaffeinateOnQueue()
-                        self.runSudoSync(["/usr/bin/pmset", "-a", "disablesleep", "0"])
-                        sleepDis = self.readActualSleepDisabledSync()
+                    // Self-heal pmset only when active or every 15th tick (~60s) when idle to avoid spawning pmset frequently.
+                    if priv && (wantsNoSleep || self.lastObservedSleepDisabled || self.privilegeCheckTick % 15 == 1) {
+                        let sleepDis = self.readActualSleepDisabledSync()
+                        if wantsNoSleep && !sleepDis {
+                            self.runSudoSync(["/usr/bin/pmset", "-a", "disablesleep", "1"])
+                            self.lastObservedSleepDisabled = true
+                        } else if !wantsNoSleep && sleepDis {
+                            self.stopCaffeinateOnQueue()
+                            self.runSudoSync(["/usr/bin/pmset", "-a", "disablesleep", "0"])
+                            self.lastObservedSleepDisabled = false
+                        } else {
+                            self.lastObservedSleepDisabled = sleepDis
+                        }
                     }
 
-                    let finalSleepDis = sleepDis
                     DispatchQueue.main.async {
                         if priv != self.hasPrivilege {
                             self.hasPrivilege = priv
@@ -572,13 +560,12 @@ final class MagSafeDriver: ObservableObject {
                             self.lastHwColor = nil
                             self.restartPatternLoop()
                         }
-                        if finalSleepDis != self.sleepDisabledActual {
-                            self.sleepDisabledActual = finalSleepDis
-                        }
                     }
                 }
             }
         }
+        t.tolerance = 0.8
+        pollTimer = t
     }
 
     private func restartPatternLoop() {
@@ -599,22 +586,17 @@ final class MagSafeDriver: ObservableObject {
         if !isEditorPreview && currentState == .idle {
             let needWrite = (lastHwColor != .system)
             lastHwColor = .system
-            hwQueue.async { [weak self] in
-                autoreleasepool {
-                    guard let self = self else { return }
-                    if needWrite {
-                        self.writeLedSync(.system)
-                    }
-                    DispatchQueue.main.async { [weak self] in
-                        guard let self = self, gen == self.loopGeneration else { return }
-                        self.liveStepDuration = 1.2
-                        self.liveLedColor = .system
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
-                            self?.runNextStep(generation: gen)
-                        }
+            if needWrite {
+                hwQueue.async { [weak self] in
+                    autoreleasepool {
+                        self?.writeLedSync(.system)
                     }
                 }
             }
+            if liveLedColor != .system {
+                liveLedColor = .system
+            }
+            // Stay completely asleep while idle; updateState() restarts the loop when activity begins.
             return
         }
 
@@ -644,7 +626,6 @@ final class MagSafeDriver: ObservableObject {
                 DispatchQueue.main.async { [weak self] in
                     guard let self = self, gen == self.loopGeneration else { return }
                     // UI orb reflects active Agent pattern even while open-lid yields physical MagSafe to macOS
-                    self.liveStepDuration = delay
                     self.liveLedColor = color
                     DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                         self?.runNextStep(generation: gen)
@@ -692,25 +673,20 @@ final class MagSafeDriver: ObservableObject {
         }
     }
 
+    /// Direct in-process IOKit lookup of `AppleClamshellState` (~0.02ms, zero subprocess spawn).
     private func readLidClosedSync() -> Bool {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/sbin/ioreg")
-        p.arguments = ["-r", "-k", "AppleClamshellState", "-d", "4"]
-        let pipe = Pipe()
-        let handle = pipe.fileHandleForReading
-        p.standardOutput = pipe
-        p.standardError = FileHandle.nullDevice
-        do {
-            try p.run()
-            let data = handle.readDataToEndOfFile()
-            p.waitUntilExit()
-            try? handle.close()
-            let out = String(data: data, encoding: .utf8) ?? ""
-            return out.contains("\"AppleClamshellState\" = Yes")
-        } catch {
-            try? handle.close()
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
+        guard service != IO_OBJECT_NULL else { return false }
+        defer { IOObjectRelease(service) }
+        guard let prop = IORegistryEntryCreateCFProperty(
+            service,
+            "AppleClamshellState" as CFString,
+            kCFAllocatorDefault,
+            0
+        )?.takeRetainedValue() else {
             return false
         }
+        return (prop as? Bool) == true
     }
 
     private func writeLedSync(_ color: MagSafeColor) {

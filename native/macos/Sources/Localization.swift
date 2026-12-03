@@ -28,9 +28,12 @@ final class L10n: ObservableObject {
         }
     }
 
+    private let systemIsChinese: Bool
+
     private init() {
         let raw = UserDefaults.standard.string(forKey: Self.storageKey) ?? AppLanguage.system.rawValue
         self.preference = AppLanguage(rawValue: raw) ?? .system
+        self.systemIsChinese = Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") ?? false
     }
 
     var isChinese: Bool {
@@ -40,8 +43,7 @@ final class L10n: ObservableObject {
         case .en:
             return false
         case .system:
-            guard let primary = Locale.preferredLanguages.first?.lowercased() else { return false }
-            return primary.hasPrefix("zh")
+            return systemIsChinese
         }
     }
 

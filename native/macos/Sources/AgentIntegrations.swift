@@ -27,12 +27,10 @@ private enum ConfigError: LocalizedError {
 
 final class AgentIntegrationManager: ObservableObject {
     @Published private(set) var items: [AgentIntegrationInfo] = []
-    @Published private(set) var lastError: String?
     @Published private(set) var lastNotice: String?
 
     private let home = NSHomeDirectory()
     private let marker = "agentiris"
-    private let legacyMarker = "agentglow"
     private let fm = FileManager.default
 
     private var reporterPath: String { "\(home)/.agentiris/report.py" }
@@ -55,7 +53,7 @@ final class AgentIntegrationManager: ObservableObject {
         if items.contains(where: { $0.installed }) || fm.fileExists(atPath: reporterPath) {
             ensureReporter()
         }
-        migrateLegacyAndUpgradeHooksIfNeeded()
+        upgradeAntigravityHooksIfNeeded()
     }
 
     func refresh() {
@@ -144,7 +142,6 @@ final class AgentIntegrationManager: ObservableObject {
             }
         }
         refresh()
-        lastError = errors.first
         return errors
     }
 
@@ -158,7 +155,6 @@ final class AgentIntegrationManager: ObservableObject {
         case "antigravity":
             var json: [String: Any] = [:]
             if let err = loadJson(antigravityPath, into: &json) { return err }
-            json.removeValue(forKey: legacyMarker)
             var group: [String: Any] = (json[marker] as? [String: Any]) ?? [:]
             let decisionMatcher = "ask_question|ask_user_question|notify_user|request_user_input"
             group["enabled"] = true
@@ -266,7 +262,6 @@ final class AgentIntegrationManager: ObservableObject {
             return nil
         }
         refresh()
-        lastError = result
         return result
     }
 
@@ -399,8 +394,7 @@ echo "完成。重启 DeepSeek Harness 后状态灯即可生效。"
         let begin = "# >>> agentiris-begin >>>"
         let end = "# <<< agentiris-end <<<"
         let content = (try? String(contentsOfFile: codexPath, encoding: .utf8)) ?? ""
-        let cleanedLegacy = removeBlock(content, begin: "# >>> agentglow-begin >>>", end: "# <<< agentglow-end <<<")
-        let cleaned = removeBlock(cleanedLegacy, begin: begin, end: end)
+        let cleaned = removeBlock(content, begin: begin, end: end)
         let block = "\(begin)\nnotify = [\"/usr/bin/python3\", \"\(reporterPath)\", \"codex\", \"done\", \"empty\"]\n\(end)"
 
         var lines = cleaned.isEmpty ? [String]() : cleaned.components(separatedBy: "\n")
@@ -430,7 +424,6 @@ echo "完成。重启 DeepSeek Harness 后状态灯即可生效。"
             var json: [String: Any] = [:]
             guard loadJson(antigravityPath, into: &json) == nil else { break }
             json.removeValue(forKey: marker)
-            json.removeValue(forKey: legacyMarker)
             _ = writeJson(antigravityPath, json)
         case "claude-code": stripJsonHooks(claudePath)
         case "cursor": stripJsonHooks(cursorPath)
@@ -438,8 +431,7 @@ echo "完成。重启 DeepSeek Harness 后状态灯即可生效。"
         case "windsurf": stripJsonHooks(windsurfPath)
         case "codex":
             if let content = try? String(contentsOfFile: codexPath, encoding: .utf8) {
-                let c1 = removeBlock(content, begin: "# >>> agentiris-begin >>>", end: "# <<< agentiris-end <<<")
-                let cleaned = removeBlock(c1, begin: "# >>> agentglow-begin >>>", end: "# <<< agentglow-end <<<")
+                let cleaned = removeBlock(content, begin: "# >>> agentiris-begin >>>", end: "# <<< agentiris-end <<<")
                 _ = writeText(codexPath, cleaned.isEmpty ? "" : cleaned + "\n")
             }
         case "workbuddy-code": stripJsonHooks(codebuddyPath)
@@ -449,36 +441,14 @@ echo "完成。重启 DeepSeek Harness 后状态灯即可生效。"
         refresh()
     }
 
-    /// Seamlessly migrates legacy AgentGlow hooks to AgentIris and ensures Antigravity
-    /// has PreToolUse/PostToolUse decision hooks enabled.
-    private func migrateLegacyAndUpgradeHooksIfNeeded() {
-        let targets: [(String, String)] = [
-            ("antigravity", antigravityPath),
-            ("claude-code", claudePath),
-            ("cursor", cursorPath),
-            ("gemini-cli", geminiPath),
-            ("codex", codexPath),
-            ("windsurf", windsurfPath),
-            ("workbuddy-code", codebuddyPath)
-        ]
-        var migratedAny = false
-        for (id, path) in targets {
-            guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { continue }
-            if text.contains(legacyMarker) && !text.contains(marker) {
-                _ = install(id: id)
-                migratedAny = true
-            }
-        }
-        if fm.fileExists(atPath: antigravityPath) {
-            var json: [String: Any] = [:]
-            if loadJson(antigravityPath, into: &json) == nil,
-               let group = json[marker] as? [String: Any],
-               group["PreToolUse"] == nil || group["PostToolUse"] == nil {
-                _ = install(id: "antigravity")
-                migratedAny = true
-            }
-        }
-        if migratedAny {
+    /// Ensures installed Antigravity hooks include PreToolUse/PostToolUse decision-prompt rules.
+    private func upgradeAntigravityHooksIfNeeded() {
+        guard fm.fileExists(atPath: antigravityPath) else { return }
+        var json: [String: Any] = [:]
+        if loadJson(antigravityPath, into: &json) == nil,
+           let group = json[marker] as? [String: Any],
+           group["PreToolUse"] == nil || group["PostToolUse"] == nil {
+            _ = install(id: "antigravity")
             refresh()
         }
     }
@@ -674,7 +644,7 @@ sys.exit(0)
     }
 
     /// Returns true only if a JSON config contains real user/tool settings beyond
-    /// hooks written by AgentIris (or legacy AgentGlow) itself.
+    /// hooks written by AgentIris itself.
     private func jsonHasNonManagedContent(_ path: String, ignoreVersionOnly: Bool = false) -> Bool {
         guard fm.fileExists(atPath: path),
               let data = fm.contents(atPath: path),
@@ -683,7 +653,6 @@ sys.exit(0)
         }
         var copy = raw
         copy.removeValue(forKey: marker)
-        copy.removeValue(forKey: legacyMarker)
         if var hooks = copy["hooks"] as? [String: Any] {
             for k in Array(hooks.keys) {
                 if let arr = hooks[k] as? [Any] {
@@ -718,7 +687,7 @@ sys.exit(0)
 
     private func fileContainsMarker(_ path: String) -> Bool {
         guard let s = try? String(contentsOfFile: path, encoding: .utf8) else { return false }
-        return s.contains(marker) || s.contains(legacyMarker)
+        return s.contains(marker)
     }
 
     private func cleanedArray(_ value: Any?) -> [Any] {
@@ -726,7 +695,7 @@ sys.exit(0)
         return arr.filter { item in
             guard let data = try? JSONSerialization.data(withJSONObject: item),
                   let str = String(data: data, encoding: .utf8) else { return true }
-            return !str.contains(marker) && !str.contains(legacyMarker)
+            return !str.contains(marker)
         }
     }
 

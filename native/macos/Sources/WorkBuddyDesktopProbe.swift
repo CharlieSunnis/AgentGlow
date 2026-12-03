@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Watches WorkBuddy Desktop's own session transcript for write activity.
@@ -41,12 +42,14 @@ final class WorkBuddyDesktopProbe {
         probeQueue.async { [weak self] in
             self?.refreshBaselineOnQueue()
         }
-        timer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+        let t = Timer.scheduledTimer(withTimeInterval: 4.0, repeats: true) { [weak self] _ in
             guard let self else { return }
             self.probeQueue.async { [weak self] in
                 self?.tickOnQueue()
             }
         }
+        t.tolerance = 0.8
+        timer = t
     }
 
     func stop() {
@@ -64,42 +67,32 @@ final class WorkBuddyDesktopProbe {
 
     private func refreshBaselineOnQueue() {
         let now = Date()
-        for f in transcriptFiles() {
-            if let size = size(of: f) {
-                lastSize[f] = size
-                lastChange[f] = now
-            }
+        for (path, fileSize) in transcriptFilesWithSizes() {
+            lastSize[path] = fileSize
+            lastChange[path] = now
         }
         initializedBaseline = true
     }
 
-    /// Scan every project dir and filter by each FILE's mtime. Filtering by the
-    /// parent directory's mtime fails because appending to an existing .jsonl
-    /// does not update the directory entry.
-    private func transcriptFiles() -> [String] {
+    /// Scans project dirs using direct POSIX `stat()` (zero Foundation dictionary bridging or allocations).
+    private func transcriptFilesWithSizes() -> [(String, UInt64)] {
         let fm = FileManager.default
-        var result: [String] = []
-        let cutoff = Date().addingTimeInterval(-900)
+        var result: [(String, UInt64)] = []
+        let cutoffSec = Int(Date().timeIntervalSince1970) - 900
         guard let dirs = try? fm.contentsOfDirectory(atPath: projectsRoot) else { return result }
+        var st = stat()
         for dir in dirs {
             let path = "\(projectsRoot)/\(dir)"
-            var isDir: ObjCBool = false
-            guard fm.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else { continue }
+            guard lstat(path, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR else { continue }
             guard let files = try? fm.contentsOfDirectory(atPath: path) else { continue }
             for file in files where file.hasSuffix(".jsonl") {
                 let full = "\(path)/\(file)"
-                guard let attrs = try? fm.attributesOfItem(atPath: full),
-                      let mtime = attrs[.modificationDate] as? Date, mtime > cutoff else { continue }
-                result.append(full)
+                guard lstat(full, &st) == 0,
+                      Int(st.st_mtimespec.tv_sec) > cutoffSec else { continue }
+                result.append((full, UInt64(max(0, st.st_size))))
             }
         }
         return result
-    }
-
-    private func size(of path: String) -> UInt64? {
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
-              let n = attrs[.size] as? NSNumber else { return nil }
-        return n.uint64Value
     }
 
     private func tickOnQueue() {
@@ -109,21 +102,19 @@ final class WorkBuddyDesktopProbe {
         }
 
         let now = Date()
-        let activeFiles = transcriptFiles()
-        let activeSet = Set(activeFiles)
+        let activeFiles = transcriptFilesWithSizes()
+        var activeSet = Set<String>()
         var anyGrowing = false
 
-        for file in activeFiles {
-            guard let current = size(of: file) else { continue }
+        for (file, current) in activeFiles {
+            activeSet.insert(file)
             if let previous = lastSize[file] {
                 if current != previous {
-                    // Size may also shrink when WorkBuddy compacts/rotates a long transcript.
                     lastSize[file] = current
                     lastChange[file] = now
                     anyGrowing = true
                 }
             } else {
-                // Brand new session transcript created while running counts as activity.
                 lastSize[file] = current
                 lastChange[file] = now
                 anyGrowing = true

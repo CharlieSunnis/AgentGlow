@@ -3,26 +3,5 @@
 .env
 .env.local
 
-# Build outputs
-dist/
+# Native build outputs
 dist-native/
-out/
-
-# Local dev workspace files (excluded from AgentIris repository)
-node_modules/
-src/
-sidecars/
-experiments/
-resources/
-build/
-scripts/
-package.json
-pnpm-lock.yaml
-pnpm-workspace.yaml
-.npmrc
-electron-builder.yml
-electron.vite.config.ts
-tsconfig.json
-tsconfig.node.json
-tsconfig.web.json
-AGENTS.md

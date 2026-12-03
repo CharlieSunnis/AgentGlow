@@ -1,0 +1,164 @@
+import Foundation
+
+struct ActivityHistoryEntry: Identifiable, Codable, Equatable {
+    let id: UUID
+    let agent: String
+    let project: String
+    let outcome: AgentLightState
+    let detail: String
+    let startedAt: Date
+    let finishedAt: Date
+    let durationSeconds: Int
+
+    var formattedDuration: String {
+        Self.formatDuration(durationSeconds)
+    }
+
+    var formattedClock: String {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return f.string(from: finishedAt)
+    }
+
+    var formattedDateClock: String {
+        let cal = Calendar.current
+        if cal.isDateInToday(finishedAt) {
+            return formattedClock
+        }
+        let f = DateFormatter()
+        f.dateFormat = "MM-dd HH:mm"
+        return f.string(from: finishedAt)
+    }
+
+    static func formatDuration(_ seconds: Int) -> String {
+        let s = max(0, seconds)
+        if s < 60 { return "\(s)s" }
+        let m = s / 60
+        let remS = s % 60
+        if m < 60 {
+            return remS > 0 ? "\(m)m \(remS)s" : "\(m)m"
+        }
+        let h = m / 60
+        let remM = m % 60
+        return remM > 0 ? "\(h)h \(remM)m" : "\(h)h"
+    }
+}
+
+/// Lightweight local-only run timeline & today's summary persisted to `~/.agentiris/history.json`.
+/// Keeps at most the latest 50 entries; zero telemetry or cloud upload.
+final class ActivityHistoryStore: ObservableObject {
+    static let maxEntries = 50
+
+    @Published private(set) var entries: [ActivityHistoryEntry] = []
+
+    private let fileURL: URL
+    private let ioQueue = DispatchQueue(label: "com.agentiris.history", qos: .utility)
+
+    init() {
+        let dir = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+            .appendingPathComponent(".agentiris", isDirectory: true)
+        self.fileURL = dir.appendingPathComponent("history.json")
+        loadFromDisk()
+    }
+
+    var todayEntries: [ActivityHistoryEntry] {
+        let cal = Calendar.current
+        return entries.filter { cal.isDateInToday($0.finishedAt) }
+    }
+
+    var todayCount: Int {
+        todayEntries.count
+    }
+
+    var todayErrorCount: Int {
+        todayEntries.filter { $0.outcome == .error || $0.outcome == .stalled }.count
+    }
+
+    var todayTotalSeconds: Int {
+        todayEntries.reduce(0) { $0 + max(0, $1.durationSeconds) }
+    }
+
+    var todayCompactSummary: String {
+        let count = todayCount
+        guard count > 0 else {
+            return L10n.tr("今日暂无记录", "No runs today")
+        }
+        let dur = ActivityHistoryEntry.formatDuration(todayTotalSeconds)
+        return L10n.tr("今日 \(count) 次 · \(dur)", "\(count) today · \(dur)")
+    }
+
+    func record(
+        agent: String,
+        project: String,
+        outcome: AgentLightState,
+        detail: String,
+        startedAt: Date,
+        finishedAt: Date = Date()
+    ) {
+        guard agent != "manual" else { return }
+        let dur = max(1, Int(finishedAt.timeIntervalSince(startedAt)))
+
+        // Deduplicate back-to-back identical completion/error events within 4 seconds
+        if let first = entries.first,
+           first.agent == agent,
+           first.project == project,
+           first.outcome == outcome,
+           abs(finishedAt.timeIntervalSince(first.finishedAt)) < 4.0 {
+            return
+        }
+
+        let entry = ActivityHistoryEntry(
+            id: UUID(),
+            agent: agent,
+            project: project,
+            outcome: outcome,
+            detail: detail,
+            startedAt: startedAt,
+            finishedAt: finishedAt,
+            durationSeconds: dur
+        )
+
+        let apply = { [weak self] in
+            guard let self else { return }
+            self.entries.insert(entry, at: 0)
+            if self.entries.count > Self.maxEntries {
+                self.entries = Array(self.entries.prefix(Self.maxEntries))
+            }
+            self.saveToDisk(self.entries)
+        }
+
+        if Thread.isMainThread {
+            apply()
+        } else {
+            DispatchQueue.main.async(execute: apply)
+        }
+    }
+
+    func clearAll() {
+        entries.removeAll()
+        saveToDisk([])
+    }
+
+    private func loadFromDisk() {
+        guard let data = try? Data(contentsOf: fileURL) else { return }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        if let decoded = try? decoder.decode([ActivityHistoryEntry].self, from: data) {
+            self.entries = Array(decoded.prefix(Self.maxEntries))
+        }
+    }
+
+    private func saveToDisk(_ snapshot: [ActivityHistoryEntry]) {
+        let target = fileURL
+        ioQueue.async {
+            let dir = target.deletingLastPathComponent()
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            encoder.dateEncodingStrategy = .iso8601
+            if let data = try? encoder.encode(snapshot) {
+                try? data.write(to: target, options: .atomic)
+            }
+        }
+    }
+}

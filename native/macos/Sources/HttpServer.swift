@@ -9,6 +9,10 @@ final class LocalHookServer {
 
     /// Called on the main queue when the listener cannot bind (e.g. port already taken).
     var onFailure: ((String) -> Void)?
+    /// Called on the main queue for `/snooze` (`nil` cancels snooze, positive `Int` snoozes for N minutes).
+    var onSnoozeRequest: ((Int?) -> Void)?
+    /// Called on the main queue for `/quiet?on=1|0`.
+    var onQuietToggle: ((Bool) -> Void)?
 
     init(engine: AgentStateEngine, port: UInt16 = 4789) {
         self.engine = engine
@@ -190,6 +194,32 @@ final class LocalHookServer {
             }
             engine.clearAll()
             return httpJson(200, #"{"ok":true,"effectiveState":"idle"}"#)
+        }
+
+        if path == "/snooze" {
+            guard method == "POST" || method == "GET" else {
+                return httpJson(405, #"{"ok":false,"error":"Use POST /snooze"}"#)
+            }
+            let query = comps?.queryItems ?? []
+            func q(_ name: String) -> String { query.first(where: { $0.name == name })?.value ?? "" }
+            if q("off") == "1" || q("min") == "0" {
+                DispatchQueue.main.async { [weak self] in self?.onSnoozeRequest?(nil) }
+                return httpJson(200, #"{"ok":true,"snoozed":false}"#)
+            }
+            let mins = max(1, min(480, Int(q("min")) ?? 30))
+            DispatchQueue.main.async { [weak self] in self?.onSnoozeRequest?(mins) }
+            return httpJson(200, "{\"ok\":true,\"snoozed\":true,\"minutes\":\(mins)}")
+        }
+
+        if path == "/quiet" {
+            guard method == "POST" || method == "GET" else {
+                return httpJson(405, #"{"ok":false,"error":"Use POST /quiet"}"#)
+            }
+            let query = comps?.queryItems ?? []
+            let onVal = query.first(where: { $0.name == "on" })?.value ?? "1"
+            let enabled = !(onVal == "0" || onVal.lowercased() == "false")
+            DispatchQueue.main.async { [weak self] in self?.onQuietToggle?(enabled) }
+            return httpJson(200, "{\"ok\":true,\"quietHours\":\(enabled ? "true" : "false")}")
         }
 
         if (method == "GET" || method == "POST") && path.hasPrefix("/state/") {

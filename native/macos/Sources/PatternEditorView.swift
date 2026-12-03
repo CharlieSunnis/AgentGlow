@@ -217,6 +217,7 @@ struct PatternEditorView: View {
 
             if !conflicts.isEmpty {
                 conflictWarningCard(conflicts)
+                    .transition(IrisMotion.expandReveal)
             }
 
             sequenceEditorCard(steps: steps)
@@ -225,28 +226,11 @@ struct PatternEditorView: View {
     }
 
     private var headerBar: some View {
-        HStack(spacing: 8) {
-            Button(action: onBack) {
-                HStack(spacing: 4) {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 11, weight: .semibold))
-                    Text(L10n.tr("返回", "Back"))
-                        .font(.caption.weight(.semibold))
-                }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-            }
-            .buttonStyle(.plain)
-            .liquidGlassPill(tint: nil)
-
-            Spacer()
-
-            Text(L10n.tr("自定义闪烁模式", "Custom Blink Patterns"))
-                .font(.subheadline.weight(.semibold))
-
-            Spacer()
-
-            let customized = store.isCustomized(editor.selectedState)
+        let customized = store.isCustomized(editor.selectedState)
+        return SubPageHeaderBar(
+            title: L10n.tr("自定义闪烁模式", "Custom Blink Patterns"),
+            onBack: onBack
+        ) {
             Button(action: {
                 editor.resetCurrentState()
             }) {
@@ -256,7 +240,7 @@ struct PatternEditorView: View {
                     .padding(.horizontal, 9)
                     .padding(.vertical, 5)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(TactileButtonStyle(pressScale: 0.95))
             .liquidGlassPill(tint: nil)
             .disabled(!customized)
         }
@@ -270,7 +254,9 @@ struct PatternEditorView: View {
                 let customized = store.isCustomized(state)
 
                 Button(action: {
-                    editor.selectedState = state
+                    withAnimation(IrisMotion.micro) {
+                        editor.selectedState = state
+                    }
                 }) {
                     HStack(spacing: 3) {
                         Text(shortStateName(state))
@@ -306,7 +292,7 @@ struct PatternEditorView: View {
     }
 
     private func previewCard(stepsCount: Int, totalCycle: Double) -> some View {
-        let primary = magsafeColor(editor.previewLedColor)
+        let primary = editor.previewLedColor.swiftUIColor
         let opacity = editor.previewLedOpacity
 
         return HStack(spacing: 12) {
@@ -414,7 +400,9 @@ struct PatternEditorView: View {
                     .foregroundStyle(.secondary)
                 Spacer()
                 Button(action: {
-                    editor.addStep()
+                    withAnimation(IrisMotion.disclosure) {
+                        editor.addStep()
+                    }
                 }) {
                     Label(L10n.tr("添加节拍", "Add Step"), systemImage: "plus")
                         .font(.caption2.weight(.semibold))
@@ -432,7 +420,9 @@ struct PatternEditorView: View {
                 HStack(spacing: 5) {
                     ForEach(PatternStore.presets) { preset in
                         Button(action: {
-                            editor.applyPreset(preset)
+                            withAnimation(IrisMotion.disclosure) {
+                                editor.applyPreset(preset)
+                            }
                         }) {
                             Text(preset.name)
                                 .font(.system(size: 10, weight: .medium))
@@ -472,7 +462,7 @@ struct PatternEditorView: View {
 
     private func stepRow(step: LedPatternStep, index: Int, total: Int) -> some View {
         let isPlaying = editor.activeStepIndex == index
-        let accent = magsafeColor(step.color)
+        let accent = step.color.swiftUIColor
 
         return HStack(spacing: 7) {
             Text("\(index + 1)")
@@ -517,6 +507,8 @@ struct PatternEditorView: View {
 
                 Text(String(format: "%.2fs", step.duration))
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .contentTransition(.numericText())
+                    .animation(.snappy(duration: 0.18, extraBounce: 0.0), value: step.duration)
                     .frame(width: 40, alignment: .center)
 
                 Button(action: {
@@ -533,7 +525,9 @@ struct PatternEditorView: View {
             }
 
             Button(action: {
-                editor.removeStep(at: index)
+                withAnimation(IrisMotion.disclosure) {
+                    editor.removeStep(at: index)
+                }
             }) {
                 Image(systemName: "xmark")
                     .font(.system(size: 9, weight: .semibold))
@@ -593,15 +587,15 @@ struct PatternEditorView: View {
     private var nativeReferenceNote: some View {
         HStack(alignment: .top, spacing: 5) {
             Image(systemName: "info.circle")
-                .font(.system(size: 10))
-                .foregroundStyle(.secondary)
+                .font(.system(size: 11))
+                .foregroundStyle(Color.white.opacity(0.72))
                 .padding(.top, 1.5)
             Text(L10n.tr(
                 "原生灯语提醒：常亮绿=已满电 · 常亮橙=充电中 · 纯橙闪=电源故障，建议避开；单拍 ≥0.35s 以贴合 MagSafe 渐入渐出。",
                 "macOS native LEDs: solid green (charged), solid amber (charging), amber blink (power fault) — avoid mimicking these. Steps ≥0.35s match MagSafe fade optics."
             ))
-                .font(.system(size: 10))
-                .foregroundStyle(.secondary)
+                .font(.system(size: 11))
+                .foregroundStyle(Color.white.opacity(0.72))
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, 2)
@@ -615,15 +609,6 @@ struct PatternEditorView: View {
         case .error: return L10n.tr("异常", "Error")
         case .stalled: return L10n.tr("卡住", "Stall")
         case .idle: return L10n.tr("空闲", "Idle")
-        }
-    }
-
-    private func magsafeColor(_ c: MagSafeColor) -> Color {
-        switch c {
-        case .green: return Color(red: 0.16, green: 0.89, blue: 0.36)
-        case .orange: return Color(red: 1.00, green: 0.54, blue: 0.04)
-        case .off: return Color(white: 0.13)
-        case .system: return Color(white: 0.46)
         }
     }
 }

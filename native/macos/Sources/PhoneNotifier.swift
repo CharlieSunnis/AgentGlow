@@ -252,7 +252,8 @@ final class NativePhoneNotifier: ObservableObject {
         state: AgentLightState,
         sessions: [AgentSession],
         lidClosed: Bool,
-        suppressedByQuiet: Bool
+        suppressedByQuiet: Bool,
+        stallLabel: String = L10n.tr("2 分钟", "2 min")
     ) {
         if state == .working || state == .idle {
             lastSentKey = ""
@@ -301,6 +302,7 @@ final class NativePhoneNotifier: ObservableObject {
             project: top.project,
             state: state,
             detail: top.detail,
+            stallLabel: stallLabel,
             now: now
         )
         let lead = TimeInterval(max(10, graceSeconds))
@@ -588,7 +590,7 @@ final class NativePhoneNotifier: ObservableObject {
 
     // MARK: - Private EventKit Implementation
 
-    private func shouldNotify(for state: AgentLightState) -> Bool {
+    func shouldNotify(for state: AgentLightState) -> Bool {
         switch state {
         case .waiting: return notifyWaiting
         case .error: return notifyError
@@ -614,6 +616,7 @@ final class NativePhoneNotifier: ObservableObject {
         project: String,
         state: AgentLightState,
         detail: String,
+        stallLabel: String,
         now: Date
     ) -> (String, String, Int) {
         let stamp = Self.timeStamp(now)
@@ -638,7 +641,7 @@ final class NativePhoneNotifier: ObservableObject {
         case .stalled:
             return (
                 L10n.tr("⏸ \(subject) 疑似卡住", "⏸ \(subject) Stalled"),
-                L10n.tr("会话已超过 2 分钟无新心跳 · \(stamp)", "No heartbeat for over 2 minutes · \(stamp)"),
+                L10n.tr("会话已超过 \(stallLabel) 无新心跳 · \(stamp)", "No heartbeat for over \(stallLabel) · \(stamp)"),
                 5
             )
         case .done:

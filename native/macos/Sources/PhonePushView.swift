@@ -1,53 +1,56 @@
 import SwiftUI
 
+/// Unified "Alerts & Quiet" settings panel:
+/// Merges iCloud native phone push, optional Webhook/Bark, macOS background banners,
+/// subtle ambient sound cues, unified trigger states, and Quiet Hours / 30m Snooze.
 struct PhonePushView: View {
     @ObservedObject var notifier: NativePhoneNotifier
+    @ObservedObject var desktopAlerts: DesktopAlertController
     @ObservedObject var quiet: QuietModeController
     @ObservedObject var l10n: L10n = L10n.shared
     let onBack: () -> Void
 
     var body: some View {
         let _ = l10n.preference
+        let needsScroll = notifier.showWebhookSection
+            || notifier.showQuietHoursSection
+            || desktopAlerts.soundEnabled
+            || desktopAlerts.bannerEnabled
+            || (notifier.authState == .authorized && !notifier.isICloudBacked)
 
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 9) {
             headerBar
 
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 10) {
-                    statusAndTestCard
-                    triggerRulesCard
-                    statesCard
-                    quietHoursCard
-                    advancedWebhookCard
-                    footnoteBar
+            if needsScroll {
+                ScrollView(.vertical, showsIndicators: false) {
+                    alertsCardsStack
+                        .padding(.bottom, 12)
                 }
+                .frame(height: 580, alignment: .top)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .mask(SoftScrollFadeMask(bottomFade: 18))
+            } else {
+                alertsCardsStack
             }
-            .frame(maxHeight: 540)
+        }
+    }
+
+    private var alertsCardsStack: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            statusAndTestCard
+            localDesktopAlertsCard
+            unifiedStatesAndRulesCard
+            quietHoursCard
+            advancedWebhookCard
+            footnoteBar
         }
     }
 
     private var headerBar: some View {
-        HStack(spacing: 8) {
-            Button(action: onBack) {
-                HStack(spacing: 3) {
-                    Image(systemName: "chevron.left")
-                        .font(.caption2.weight(.semibold))
-                    Text(L10n.tr("返回", "Back"))
-                        .font(.caption2.weight(.semibold))
-                }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-            }
-            .buttonStyle(.plain)
-            .liquidGlassPill(tint: nil)
-
-            Spacer()
-
-            Text(L10n.tr("手机推送与勿扰", "Phone Push & Quiet"))
-                .font(.subheadline.weight(.semibold))
-
-            Spacer()
-
+        SubPageHeaderBar(
+            title: L10n.tr("通知与勿扰", "Alerts & Quiet"),
+            onBack: onBack
+        ) {
             Button(action: {
                 notifier.clearAllManagedReminders(showFeedback: true)
             }) {
@@ -57,7 +60,7 @@ struct PhonePushView: View {
                     .padding(.horizontal, 9)
                     .padding(.vertical, 5)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(TactileButtonStyle(pressScale: 0.95))
             .liquidGlassPill(tint: nil)
             .disabled(notifier.authState != .authorized)
         }
@@ -87,10 +90,10 @@ struct PhonePushView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(L10n.tr("iCloud 原生提醒推送", "iCloud Reminders Push"))
+                    Text(L10n.tr("iCloud 原生手机推送", "iCloud Phone Push"))
                         .font(.callout.weight(.semibold))
                     Text(syncSubtitle)
-                        .font(.caption2)
+                        .font(.system(size: 11))
                         .foregroundStyle(statusSubtitleColor)
                         .lineLimit(2)
                 }
@@ -143,13 +146,13 @@ struct PhonePushView: View {
             if notifier.authState == .authorized && !notifier.isICloudBacked {
                 HStack(spacing: 6) {
                     Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.caption2)
+                        .font(.system(size: 11))
                         .foregroundStyle(.orange)
                     Text(L10n.tr(
                         "未检测到 iCloud 提醒事项账户，当前仅限本机。请在系统设置 → Apple 账户 → iCloud 中打开「提醒事项」。",
                         "No iCloud Reminders source detected. Enable iCloud Reminders in System Settings to sync to iPhone."
                     ))
-                    .font(.caption2)
+                    .font(.system(size: 11))
                     .foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
                 }
@@ -161,11 +164,11 @@ struct PhonePushView: View {
             if let last = notifier.lastPushStatus {
                 HStack(spacing: 5) {
                     Image(systemName: "checkmark.icloud")
-                        .font(.caption2)
+                        .font(.system(size: 11))
                         .foregroundStyle(.teal)
                     Text(last)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.white.opacity(0.76))
                         .lineLimit(1)
                 }
             }
@@ -174,54 +177,146 @@ struct PhonePushView: View {
         .liquidGlassCard(cornerRadius: 15)
     }
 
-    private var triggerRulesCard: some View {
+    private var localDesktopAlertsCard: some View {
         VStack(alignment: .leading, spacing: 9) {
-            Toggle(L10n.tr("仅合盖或离开电脑时推送", "Only When Lid Closed or Away"), isOn: $notifier.onlyWhenAway)
-                .toggleStyle(.switch)
-                .controlSize(.small)
+            Text(L10n.tr("本机后台提醒（开盖适用）", "Local Desktop Alerts (Open Lid)"))
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            // 1. Native macOS Background Banner Notifications
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(L10n.tr("原生后台横幅通知", "macOS Background Banners"))
+                            .font(.callout)
+                        Text(L10n.tr("点击横幅直接跳转对应 Agent 与项目窗口", "Click banner to jump straight to the project window"))
+                            .font(.system(size: 11))
+                            .foregroundStyle(Color.white.opacity(0.66))
+                    }
+                    Spacer()
+                    if desktopAlerts.bannerAuth == .denied {
+                        Button(action: { desktopAlerts.openNotificationsSettings() }) {
+                            Text(L10n.tr("去授权", "Allow"))
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                        }
+                        .buttonStyle(TactileButtonStyle(pressScale: 0.94))
+                        .liquidGlassPill(tint: .orange)
+                    } else {
+                        if desktopAlerts.bannerEnabled {
+                            Button(action: { desktopAlerts.sendTestBanner() }) {
+                                Text(L10n.tr("测试", "Test"))
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2.5)
+                            }
+                            .buttonStyle(TactileButtonStyle(pressScale: 0.94))
+                            .liquidGlassPill(tint: .accentColor)
+                            .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                        }
+                        Toggle("", isOn: Binding(
+                            get: { desktopAlerts.bannerEnabled },
+                            set: { next in
+                                withAnimation(IrisMotion.disclosure) {
+                                    desktopAlerts.setBannerEnabledWithAuthorization(next)
+                                }
+                            }
+                        ))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                    }
+                }
+
+                if desktopAlerts.bannerEnabled {
+                    Toggle(
+                        L10n.tr("仅目标软件在后台时弹出横幅", "Only when agent app is in background"),
+                        isOn: $desktopAlerts.bannerOnlyWhenBackground
+                    )
+                    .font(.caption)
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .padding(.leading, 2)
+                    .transition(IrisMotion.expandReveal)
+                }
+            }
 
             Divider().opacity(0.18)
 
-            HStack {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(L10n.tr("宽限延迟", "Grace Delay"))
-                        .font(.callout)
-                    Text(L10n.tr("期间若开盖处理则自动撤销推送", "Auto-cancels if you return in time"))
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                }
-                Spacer()
-                HStack(spacing: 2) {
-                    ForEach(NativePhoneNotifier.graceOptions, id: \.self) { sec in
-                        let selected = notifier.graceSeconds == sec
-                        Button(action: {
-                            notifier.graceSeconds = sec
-                        }) {
-                            Text("\(sec)s")
-                                .font(.caption2.weight(selected ? .semibold : .regular))
-                                .foregroundStyle(selected ? .primary : .secondary)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(
-                                    selected ? Color.white.opacity(0.15) : Color.clear,
-                                    in: Capsule()
-                                )
-                        }
-                        .buttonStyle(.plain)
+            // 2. Subtle Apple-native Ambient Sound Cues
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(L10n.tr("极简环境音效", "Subtle Ambient Sound"))
+                            .font(.callout)
+                        Text(L10n.tr("戴耳机 / AirPods 友好，自动遵守勿扰", "Headphone friendly, respects Quiet Hours"))
+                            .font(.system(size: 11))
+                            .foregroundStyle(Color.white.opacity(0.66))
                     }
+                    Spacer()
+                    if desktopAlerts.soundEnabled {
+                        Button(action: { desktopAlerts.playTestSound() }) {
+                            Text(L10n.tr("试听", "Test"))
+                                .font(.system(size: 10, weight: .semibold))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2.5)
+                        }
+                        .buttonStyle(TactileButtonStyle(pressScale: 0.94))
+                        .liquidGlassPill(tint: .teal)
+                        .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                    }
+                    Toggle("", isOn: Binding(
+                        get: { desktopAlerts.soundEnabled },
+                        set: { next in
+                            withAnimation(IrisMotion.disclosure) {
+                                desktopAlerts.soundEnabled = next
+                            }
+                        }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
                 }
-                .padding(2)
-                .background(Color.white.opacity(0.05), in: Capsule())
+
+                if desktopAlerts.soundEnabled {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            Text(L10n.tr("音量", "Volume"))
+                                .font(.system(size: 11))
+                                .foregroundStyle(Color.white.opacity(0.76))
+                            Slider(value: $desktopAlerts.soundVolume, in: 0.15...1.0, step: 0.05)
+                                .controlSize(.mini)
+                            Text("\(desktopAlerts.soundVolumePercent)%")
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(Color.white.opacity(0.76))
+                                .contentTransition(.numericText())
+                                .animation(.snappy(duration: 0.18, extraBounce: 0.0), value: desktopAlerts.soundVolumePercent)
+                                .frame(width: 34, alignment: .trailing)
+                        }
+                        .padding(.leading, 2)
+
+                        Toggle(
+                            L10n.tr("仅目标软件在后台时播放音效", "Only play when agent app is in background"),
+                            isOn: $desktopAlerts.soundOnlyWhenBackground
+                        )
+                        .font(.caption)
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
+                        .padding(.leading, 2)
+                    }
+                    .transition(IrisMotion.expandReveal)
+                }
             }
         }
-        .font(.callout)
         .padding(12)
+        .clipped()
         .liquidGlassCard(cornerRadius: 15)
     }
 
-    private var statesCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(L10n.tr("触发推送的状态（自动携带项目名）", "Notify On States (Includes Project Name)"))
+    private var unifiedStatesAndRulesCard: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text(L10n.tr("触发提醒的状态（手机 + 本机共用）", "Trigger States (Phone + Desktop)"))
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
 
@@ -247,7 +342,50 @@ struct PhonePushView: View {
                     isOn: $notifier.notifyDone
                 )
             }
+
+            Divider().opacity(0.18)
+
+            Toggle(L10n.tr("仅合盖或离开电脑时推送手机", "Push Phone Only When Away / Lid Closed"), isOn: $notifier.onlyWhenAway)
+                .toggleStyle(.switch)
+                .controlSize(.small)
+
+            Divider().opacity(0.18)
+
+            HStack {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(L10n.tr("手机推送宽限延迟", "Phone Grace Delay"))
+                        .font(.callout)
+                    Text(L10n.tr("期间若开盖处理则自动撤销推送", "Auto-cancels if you return in time"))
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.white.opacity(0.66))
+                }
+                Spacer()
+                HStack(spacing: 2) {
+                    ForEach(NativePhoneNotifier.graceOptions, id: \.self) { sec in
+                        let selected = notifier.graceSeconds == sec
+                        Button(action: {
+                            withAnimation(IrisMotion.micro) {
+                                notifier.graceSeconds = sec
+                            }
+                        }) {
+                            Text("\(sec)s")
+                                .font(.caption2.weight(selected ? .semibold : .regular))
+                                .foregroundStyle(selected ? .primary : .secondary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(
+                                    selected ? Color.white.opacity(0.15) : Color.clear,
+                                    in: Capsule()
+                                )
+                        }
+                        .buttonStyle(TactileButtonStyle(pressScale: 0.94))
+                    }
+                }
+                .padding(2)
+                .background(Color.white.opacity(0.05), in: Capsule())
+            }
         }
+        .font(.callout)
         .padding(12)
         .liquidGlassCard(cornerRadius: 15)
     }
@@ -256,21 +394,24 @@ struct PhonePushView: View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 6) {
                 Button(action: {
-                    notifier.showQuietHoursSection.toggle()
+                    withAnimation(IrisMotion.disclosure) {
+                        notifier.showQuietHoursSection.toggle()
+                    }
                 }) {
                     HStack(spacing: 5) {
                         Image(systemName: "moon.fill")
-                            .font(.caption2)
+                            .font(.system(size: 11))
                             .foregroundStyle(quiet.quietHoursEnabled ? .indigo : .secondary)
                         Text(L10n.tr("夜间勿扰时段", "Quiet Hours"))
                             .font(.callout.weight(.medium))
                         Text(quiet.scheduleLabel)
                             .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.white.opacity(0.76))
                         Image(systemName: "chevron.right")
                             .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(Color.white.opacity(0.66))
                             .rotationEffect(.degrees(notifier.showQuietHoursSection ? 90 : 0))
+                            .animation(IrisMotion.disclosure, value: notifier.showQuietHoursSection)
                     }
                     .contentShape(Rectangle())
                 }
@@ -285,28 +426,63 @@ struct PhonePushView: View {
             }
 
             if notifier.showQuietHoursSection {
-                Divider().opacity(0.18)
+                VStack(alignment: .leading, spacing: 9) {
+                    Divider().opacity(0.18)
 
-                HStack(spacing: 8) {
-                    hourStepper(label: L10n.tr("开始", "Start"), hour: $quiet.startHour)
-                    Spacer()
-                    hourStepper(label: L10n.tr("结束", "End"), hour: $quiet.endHour)
+                    HStack(spacing: 8) {
+                        hourStepper(label: L10n.tr("开始", "Start"), hour: $quiet.startHour)
+                        Spacer()
+                        hourStepper(label: L10n.tr("结束", "End"), hour: $quiet.endHour)
+                    }
+
+                    Toggle(L10n.tr("勿扰期间同时暂停物理闪灯（仍保持合盖运行）", "Also mute LED during quiet hours"), isOn: $quiet.muteLedDuringQuiet)
+                        .font(.caption)
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
                 }
+                .transition(IrisMotion.expandReveal)
+            }
 
-                Toggle(L10n.tr("勿扰期间同时暂停物理闪灯（仍保持合盖运行）", "Also mute LED during quiet hours"), isOn: $quiet.muteLedDuringQuiet)
-                    .font(.caption)
-                    .toggleStyle(.switch)
-                    .controlSize(.mini)
+            Divider().opacity(0.18)
+
+            HStack {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(L10n.tr("临时暂挂全部提醒", "Temporary Snooze"))
+                        .font(.callout)
+                    Text(quiet.isSnoozed
+                        ? L10n.tr("剩余约 \(quiet.remainingSnoozeMinutes()) 分钟，仍保持合盖运行", "\(quiet.remainingSnoozeMinutes())m left — clamshell tasks keep running")
+                        : L10n.tr("静默灯效、横幅、音效与手机推送", "Silences LED, banners, sounds & phone push"))
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.white.opacity(0.66))
+                }
+                Spacer()
+                Button(action: {
+                    withAnimation(IrisMotion.micro) {
+                        if quiet.isSnoozed {
+                            quiet.cancelSnooze()
+                        } else {
+                            quiet.snooze(minutes: 30)
+                        }
+                    }
+                }) {
+                    Text(quiet.isSnoozed ? L10n.tr("立即恢复", "Resume") : L10n.tr("暂挂 30m", "Snooze 30m"))
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                }
+                .buttonStyle(TactileButtonStyle(pressScale: 0.95))
+                .liquidGlassPill(tint: quiet.isSnoozed ? .indigo : nil)
             }
         }
         .padding(12)
+        .clipped()
         .liquidGlassCard(cornerRadius: 15)
     }
 
     private func hourStepper(label: String, hour: Binding<Int>) -> some View {
         HStack(spacing: 5) {
             Text(label)
-                .font(.caption2)
+                .font(.system(size: 11))
                 .foregroundStyle(.secondary)
             Button(action: { hour.wrappedValue = (hour.wrappedValue + 23) % 24 }) {
                 Image(systemName: "minus")
@@ -317,6 +493,8 @@ struct PhonePushView: View {
             .buttonStyle(.plain)
             Text(String(format: "%02d:00", hour.wrappedValue))
                 .font(.caption.monospacedDigit().weight(.semibold))
+                .contentTransition(.numericText())
+                .animation(.snappy(duration: 0.20, extraBounce: 0.0), value: hour.wrappedValue)
                 .frame(width: 42)
             Button(action: { hour.wrappedValue = (hour.wrappedValue + 1) % 24 }) {
                 Image(systemName: "plus")
@@ -333,11 +511,13 @@ struct PhonePushView: View {
         return VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 6) {
                 Button(action: {
-                    notifier.showWebhookSection.toggle()
+                    withAnimation(IrisMotion.disclosure) {
+                        notifier.showWebhookSection.toggle()
+                    }
                 }) {
                     HStack(spacing: 5) {
                         Image(systemName: "paperplane.fill")
-                            .font(.caption2)
+                            .font(.system(size: 11))
                             .foregroundStyle(notifier.webhookEnabled ? .teal : .secondary)
                         Text(L10n.tr("进阶：Webhook / Bark", "Advanced: Webhook / Bark"))
                             .font(.callout.weight(.medium))
@@ -351,8 +531,9 @@ struct PhonePushView: View {
                         }
                         Image(systemName: "chevron.right")
                             .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(Color.white.opacity(0.66))
                             .rotationEffect(.degrees(notifier.showWebhookSection ? 90 : 0))
+                            .animation(IrisMotion.disclosure, value: notifier.showWebhookSection)
                     }
                     .contentShape(Rectangle())
                 }
@@ -367,66 +548,72 @@ struct PhonePushView: View {
             }
 
             if notifier.showWebhookSection {
-                Divider().opacity(0.18)
+                VStack(alignment: .leading, spacing: 9) {
+                    Divider().opacity(0.18)
 
-                Text(L10n.tr(
-                    "粘贴 Bark / 飞书 / 企微 / 钉钉 / ntfy / Discord / Slack 或通用 Webhook 地址，自动识别协议：",
-                    "Paste a Bark, Feishu, WeCom, DingTalk, ntfy, Discord, Slack, or JSON Webhook URL:"
-                ))
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+                    Text(L10n.tr(
+                        "粘贴 Bark / 飞书 / 企微 / 钉钉 / ntfy / Discord / Slack 或通用 Webhook 地址，自动识别协议：",
+                        "Paste a Bark, Feishu, WeCom, DingTalk, ntfy, Discord, Slack, or JSON Webhook URL:"
+                    ))
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.white.opacity(0.76))
+                    .fixedSize(horizontal: false, vertical: true)
 
-                TextField("https://api.day.app/<key>/", text: $notifier.webhookURL)
-                    .textFieldStyle(.plain)
-                    .font(.caption.monospaced())
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 7)
-                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(
-                                provider == .invalid ? Color.orange.opacity(0.5) : Color.white.opacity(0.10),
-                                lineWidth: 1
-                            )
-                    )
-
-                HStack(spacing: 8) {
-                    Button(action: {
-                        notifier.sendTestWebhook()
-                    }) {
-                        Label(
-                            notifier.isWebhookBusy
-                                ? L10n.tr("发送中...", "Sending...")
-                                : L10n.tr("测试 Webhook 直推", "Test Webhook"),
-                            systemImage: "bolt.horizontal.fill"
+                    TextField("https://api.day.app/<key>/", text: $notifier.webhookURL)
+                        .textFieldStyle(.plain)
+                        .font(.caption.monospaced())
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 7)
+                        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(
+                                    provider == .invalid ? Color.orange.opacity(0.5) : Color.white.opacity(0.10),
+                                    lineWidth: 1
+                                )
                         )
-                        .font(.caption2.weight(.semibold))
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 5)
-                    }
-                    .buttonStyle(.plain)
-                    .liquidGlassPill(tint: provider.isValid ? .teal : nil)
-                    .disabled(!provider.isValid || notifier.isWebhookBusy)
 
-                    if let status = notifier.lastWebhookStatus {
-                        Text(status)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                    HStack(spacing: 8) {
+                        Button(action: {
+                            notifier.sendTestWebhook()
+                        }) {
+                            Label(
+                                notifier.isWebhookBusy
+                                    ? L10n.tr("发送中...", "Sending...")
+                                    : L10n.tr("测试 Webhook 直推", "Test Webhook"),
+                                systemImage: "bolt.horizontal.fill"
+                            )
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 5)
+                        }
+                        .buttonStyle(TactileButtonStyle(pressScale: 0.95))
+                        .liquidGlassPill(tint: provider.isValid ? .teal : nil)
+                        .disabled(!provider.isValid || notifier.isWebhookBusy)
+
+                        if let status = notifier.lastWebhookStatus {
+                            Text(status)
+                                .font(.system(size: 11))
+                                .foregroundStyle(Color.white.opacity(0.76))
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
                     }
-                    Spacer(minLength: 0)
                 }
+                .transition(IrisMotion.expandReveal)
             }
         }
         .padding(12)
+        .clipped()
         .liquidGlassCard(cornerRadius: 15)
     }
 
     private func stateChip(title: String, color: Color, isOn: Binding<Bool>) -> some View {
         let active = isOn.wrappedValue
         return Button(action: {
-            isOn.wrappedValue.toggle()
+            withAnimation(IrisMotion.micro) {
+                isOn.wrappedValue.toggle()
+            }
         }) {
             HStack(spacing: 4) {
                 Circle()
@@ -448,29 +635,30 @@ struct PhonePushView: View {
                     .strokeBorder(active ? color.opacity(0.42) : Color.white.opacity(0.06), lineWidth: 1)
             )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(TactileButtonStyle(pressScale: 0.95))
     }
 
     private var footnoteBar: some View {
         HStack(spacing: 5) {
             Image(systemName: "lock.shield")
-                .font(.system(size: 10))
-                .foregroundStyle(.tertiary)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
             Text(L10n.tr(
-                "仅发送状态与项目目录名摘要，绝不上传任何代码或对话原文",
-                "Only status & workspace folder name are sent — never code or prompts"
+                "手机端免装软件，通过你的 iCloud「AgentIris」提醒列表同步；开盖即自动清理。",
+                "No extra phone app needed — syncs via your own iCloud Reminders and auto-cleans on lid open."
             ))
-            .font(.system(size: 10))
+            .font(.system(size: 11))
             .foregroundStyle(.tertiary)
-            .lineLimit(2)
+            .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(.horizontal, 3)
+        .padding(.horizontal, 4)
     }
 
     private var statusTint: Color {
+        if !notifier.enabled { return .secondary }
         switch notifier.authState {
         case .authorized:
-            return notifier.enabled ? (notifier.isICloudBacked ? Color(red: 0.16, green: 0.89, blue: 0.36) : .orange) : .secondary
+            return notifier.isICloudBacked ? Color(red: 0.16, green: 0.89, blue: 0.36) : .orange
         case .notDetermined:
             return .accentColor
         case .denied:
@@ -479,28 +667,26 @@ struct PhonePushView: View {
     }
 
     private var statusSubtitleColor: Color {
-        switch notifier.authState {
-        case .authorized:
-            return notifier.isICloudBacked ? .secondary : .orange
-        case .notDetermined:
-            return .secondary
-        case .denied:
+        if notifier.authState == .denied || (notifier.authState == .authorized && !notifier.isICloudBacked) {
             return .orange
         }
+        return .secondary
     }
 
     private var syncSubtitle: String {
         switch notifier.authState {
-        case .notDetermined:
-            return L10n.tr("无需装第三方软件，直接通过苹果自带提醒事项推到 iPhone / Watch", "Push to iPhone & Apple Watch natively via Apple Reminders")
-        case .denied:
-            return L10n.tr("未获得「提醒事项」访问权限", "Reminders permission denied")
         case .authorized:
             if notifier.isICloudBacked {
-                let src = notifier.syncSourceName.isEmpty ? "iCloud" : notifier.syncSourceName
-                return L10n.tr("已连接 \(src) · 专用「AgentIris」列表", "Connected to \(src) · AgentIris list")
+                return notifier.enabled
+                    ? L10n.tr("已接入 \(notifier.syncSourceName) · 零第三方软件推送 iPhone / Watch", "Connected via \(notifier.syncSourceName) · Push to iPhone & Watch")
+                    : L10n.tr("已授权（\(notifier.syncSourceName)），开启右侧开关生效", "Authorized (\(notifier.syncSourceName)) — toggle on to enable")
+            } else {
+                return L10n.tr("当前为本机提醒列表，未检测到 iCloud 同步", "Local Reminders only — iCloud not detected")
             }
-            return L10n.tr("已授权（仅本机列表，建议开启 iCloud 同步）", "Authorized (local list only — enable iCloud sync)")
+        case .notDetermined:
+            return L10n.tr("首次开启需授权「提醒事项」，仅写入专用 AgentIris 列表", "Grants Reminders access to manage a dedicated AgentIris list")
+        case .denied:
+            return L10n.tr("提醒事项权限未开启，点击下方前往系统设置", "Reminders permission denied — open System Settings")
         }
     }
 }

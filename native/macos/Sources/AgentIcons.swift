@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import SwiftUI
 
 /// Provides native macOS .app icon lookup + pixel-matched custom Retina vector
@@ -6,10 +7,12 @@ import SwiftUI
 enum AgentVisualCatalog {
     private static var appIconCache: [String: NSImage] = [:]
     private static var checkedAppIcons: Set<String> = []
+    private static var launchableCache: [String: Bool] = [:]
 
     static func invalidateCache() {
         appIconCache.removeAll()
         checkedAppIcons.removeAll()
+        launchableCache.removeAll()
     }
 
     static func displayName(for id: String) -> String {
@@ -106,7 +109,126 @@ enum AgentVisualCatalog {
     }
 
     static func canLaunch(_ id: String) -> Bool {
-        appBundleURL(for: id) != nil || cliExecutablePath(for: id) != nil
+        if let cached = launchableCache[id] { return cached }
+        let ok = appBundleURL(for: id) != nil || cliExecutablePath(for: id) != nil || id == "cli"
+        launchableCache[id] = ok
+        return ok
+    }
+
+    private static let terminalAppNames: [String] = [
+        "Ghostty", "Warp", "iTerm2", "iTerm", "Terminal", "WezTerm", "Alacritty", "kitty"
+    ]
+
+    private static let ideFallbackNames: [String] = [
+        "Antigravity", "Google Antigravity", "Cursor", "Visual Studio Code", "Code", "Windsurf", "CodeBuddy", "WorkBuddy"
+    ]
+
+    private static func candidateProcessNames(for agentId: String) -> [String] {
+        switch agentId {
+        case "antigravity": return ["Antigravity", "Google Antigravity"]
+        case "cursor": return ["Cursor"]
+        case "windsurf": return ["Windsurf", "Windsurf - Next"]
+        case "workbuddy-desktop": return ["WorkBuddy"]
+        case "workbuddy-code": return ["CodeBuddy", "WorkBuddy Code", "WorkBuddy"] + terminalAppNames
+        case "deepseek-harness": return ["DeepSeek Harness", "DeepSeek"] + terminalAppNames
+        case "codex": return ["Codex", "OpenAI Codex"] + terminalAppNames
+        case "claude-code": return terminalAppNames + ["Claude"] + ideFallbackNames
+        case "gemini-cli", "cli": return terminalAppNames + ideFallbackNames
+        default: return terminalAppNames + ideFallbackNames
+        }
+    }
+
+    /// Returns true if the frontmost macOS app matches this Agent (used to suppress redundant background alerts).
+    static func isAgentFrontmost(_ agentId: String) -> Bool {
+        guard let front = NSWorkspace.shared.frontmostApplication else { return false }
+        let name = front.localizedName ?? ""
+        let bundleName = front.bundleURL?.deletingPathExtension().lastPathComponent ?? ""
+        let candidates = candidateProcessNames(for: agentId)
+        for c in candidates {
+            if name.localizedCaseInsensitiveCompare(c) == .orderedSame
+                || bundleName.localizedCaseInsensitiveCompare(c) == .orderedSame {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Smart focus-or-launch:
+    /// - When `preferFocusRunning` is true (active session, notification click, or history click),
+    ///   activates the running Agent / Terminal app and raises the window matching `project` (best-effort via AX).
+    /// - Otherwise launches the Agent's app or CLI normally.
+    static func focusOrLaunch(
+        agentId: String,
+        project: String = "",
+        preferFocusRunning: Bool = false,
+        completion: @escaping (Bool, String?) -> Void
+    ) {
+        let cleanProj = project.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if preferFocusRunning {
+            let running = NSWorkspace.shared.runningApplications.filter { !$0.isTerminated }
+            let candidates = candidateProcessNames(for: agentId)
+
+            // 1. If Accessibility is already granted and we know the project name, prefer whichever candidate app has a matching window title!
+            if !cleanProj.isEmpty && AXIsProcessTrusted() {
+                for cand in candidates {
+                    if let app = running.first(where: { matchesApp($0, candidateName: cand) }) {
+                        if raiseMatchingAXWindow(pid: app.processIdentifier, project: cleanProj) {
+                            app.activate(options: [.activateAllWindows])
+                            completion(true, nil)
+                            return
+                        }
+                    }
+                }
+            }
+
+            // 2. Otherwise activate the highest-priority running app for this agent
+            for cand in candidates {
+                if let app = running.first(where: { matchesApp($0, candidateName: cand) }) {
+                    app.activate(options: [.activateAllWindows])
+                    if !cleanProj.isEmpty && AXIsProcessTrusted() {
+                        _ = raiseMatchingAXWindow(pid: app.processIdentifier, project: cleanProj)
+                    }
+                    completion(true, nil)
+                    return
+                }
+            }
+        }
+
+        launch(agentId: agentId, completion: completion)
+    }
+
+    private static func matchesApp(_ app: NSRunningApplication, candidateName: String) -> Bool {
+        if let n = app.localizedName, n.localizedCaseInsensitiveCompare(candidateName) == .orderedSame {
+            return true
+        }
+        if let bn = app.bundleURL?.deletingPathExtension().lastPathComponent,
+           bn.localizedCaseInsensitiveCompare(candidateName) == .orderedSame {
+            return true
+        }
+        return false
+    }
+
+    /// Raises the first window of `pid` whose AX title contains `project`. Never prompts for permissions.
+    private static func raiseMatchingAXWindow(pid: pid_t, project: String) -> Bool {
+        guard AXIsProcessTrusted() else { return false }
+        let appElem = AXUIElementCreateApplication(pid)
+        var windowsRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(appElem, kAXWindowsAttribute as CFString, &windowsRef) == .success,
+              let windows = windowsRef as? [AXUIElement] else {
+            return false
+        }
+        for win in windows {
+            var titleRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(win, kAXTitleAttribute as CFString, &titleRef) == .success,
+               let title = titleRef as? String,
+               title.localizedCaseInsensitiveContains(project) {
+                AXUIElementPerformAction(win, kAXRaiseAction as CFString)
+                AXUIElementSetAttributeValue(win, kAXMainAttribute as CFString, kCFBooleanTrue)
+                return true
+            }
+        }
+        return false
     }
 
     /// Launches or activates the Agent's desktop .app (or opens its CLI in Terminal).

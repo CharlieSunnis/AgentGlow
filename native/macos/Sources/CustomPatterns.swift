@@ -283,12 +283,6 @@ final class PatternStore: ObservableObject {
         saveAndNotify()
     }
 
-    func resetAll() {
-        patterns = Self.defaultStepMap()
-        UserDefaults.standard.removeObject(forKey: Self.storageKey)
-        onPatternsChanged?(driverPatternMap())
-    }
-
     private func saveAndNotify() {
         var encoded: [String: [LedPatternStep]] = [:]
         for state in Self.editableStates {
