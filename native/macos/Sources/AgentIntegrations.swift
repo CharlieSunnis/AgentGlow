@@ -31,11 +31,12 @@ final class AgentIntegrationManager: ObservableObject {
     @Published private(set) var lastNotice: String?
 
     private let home = NSHomeDirectory()
-    private let marker = "agentglow"
+    private let marker = "agentiris"
+    private let legacyMarker = "agentglow"
     private let fm = FileManager.default
 
-    private var reporterPath: String { "\(home)/.agentglow/report.py" }
-    private var backupDir: String { "\(home)/.agentglow/backups" }
+    private var reporterPath: String { "\(home)/.agentiris/report.py" }
+    private var backupDir: String { "\(home)/.agentiris/backups" }
     private var antigravityPath: String { "\(home)/.gemini/config/hooks.json" }
     private var claudePath: String { "\(home)/.claude/settings.json" }
     private var cursorPath: String { "\(home)/.cursor/hooks.json" }
@@ -44,17 +45,17 @@ final class AgentIntegrationManager: ObservableObject {
     private var windsurfPath: String { "\(home)/.codeium/windsurf/hooks.json" }
     private var codebuddyPath: String { "\(home)/.codebuddy/settings.json" }
     private var dshHarnessDir: String { "\(home)/.dsh-harness" }
-    private var dshHooksPath: String { "\(home)/.dsh/agentglow-hooks.json" }
-    private var dshPatchFragmentPath: String { "\(home)/.dsh/agentglow-patch.yml" }
+    private var dshHooksPath: String { "\(home)/.dsh/agentiris-hooks.json" }
+    private var dshPatchFragmentPath: String { "\(home)/.dsh/agentiris-patch.yml" }
     private var dshProfilePatchPath: String { "\(home)/.dsh/profiles/web/cordis.patch.yml" }
-    private var dshEnableScriptPath: String { "\(home)/.agentglow/enable-dsh.sh" }
+    private var dshEnableScriptPath: String { "\(home)/.agentiris/enable-dsh.sh" }
 
     init() {
         refresh()
         if items.contains(where: { $0.installed }) || fm.fileExists(atPath: reporterPath) {
             ensureReporter()
         }
-        upgradeAntigravityHooksIfNeeded()
+        migrateLegacyAndUpgradeHooksIfNeeded()
     }
 
     func refresh() {
@@ -63,7 +64,7 @@ final class AgentIntegrationManager: ObservableObject {
                 id: "antigravity", name: "Antigravity", configPath: antigravityPath,
                 detected: genuineDir("\(home)/.gemini/antigravity")
                     || genuineDir("\(home)/.gemini/antigravity-ide")
-                    || jsonHasNonAgentGlowContent(antigravityPath)
+                    || jsonHasNonManagedContent(antigravityPath)
                     || appInstalled("Antigravity.app")
                     || appInstalled("Google Antigravity.app")
                     || cliInstalled("agy"),
@@ -73,14 +74,14 @@ final class AgentIntegrationManager: ObservableObject {
                 id: "claude-code", name: "Claude Code", configPath: claudePath,
                 detected: genuineDir("\(home)/.claude", excluding: "settings.json")
                     || fm.fileExists(atPath: "\(home)/.claude.json")
-                    || jsonHasNonAgentGlowContent(claudePath)
+                    || jsonHasNonManagedContent(claudePath)
                     || cliInstalled("claude"),
                 installed: fileContainsMarker(claudePath)
             ),
             AgentIntegrationInfo(
                 id: "cursor", name: "Cursor", configPath: cursorPath,
                 detected: genuineDir("\(home)/.cursor", excluding: "hooks.json")
-                    || jsonHasNonAgentGlowContent(cursorPath, ignoreVersionOnly: true)
+                    || jsonHasNonManagedContent(cursorPath, ignoreVersionOnly: true)
                     || appInstalled("Cursor.app"),
                 installed: fileContainsMarker(cursorPath)
             ),
@@ -88,7 +89,7 @@ final class AgentIntegrationManager: ObservableObject {
                 id: "gemini-cli", name: "Gemini CLI", configPath: geminiPath,
                 detected: fm.fileExists(atPath: "\(home)/.gemini/oauth_creds.json")
                     || fm.fileExists(atPath: "\(home)/.gemini/google_accounts.json")
-                    || jsonHasNonAgentGlowContent(geminiPath)
+                    || jsonHasNonManagedContent(geminiPath)
                     || cliInstalled("gemini"),
                 installed: fileContainsMarker(geminiPath)
             ),
@@ -104,7 +105,7 @@ final class AgentIntegrationManager: ObservableObject {
             AgentIntegrationInfo(
                 id: "windsurf", name: "Windsurf", configPath: windsurfPath,
                 detected: genuineDir("\(home)/.codeium/windsurf", excluding: "hooks.json")
-                    || jsonHasNonAgentGlowContent(windsurfPath)
+                    || jsonHasNonManagedContent(windsurfPath)
                     || appInstalled("Windsurf.app")
                     || appInstalled("Windsurf - Next.app"),
                 installed: fileContainsMarker(windsurfPath)
@@ -112,7 +113,7 @@ final class AgentIntegrationManager: ObservableObject {
             AgentIntegrationInfo(
                 id: "workbuddy-code", name: "WorkBuddy Code", configPath: codebuddyPath,
                 detected: genuineDir("\(home)/.codebuddy", excluding: "settings.json")
-                    || jsonHasNonAgentGlowContent(codebuddyPath)
+                    || jsonHasNonManagedContent(codebuddyPath)
                     || appInstalled("CodeBuddy.app")
                     || appInstalled("WorkBuddy Code.app")
                     || cliInstalled("codebuddy"),
@@ -157,7 +158,8 @@ final class AgentIntegrationManager: ObservableObject {
         case "antigravity":
             var json: [String: Any] = [:]
             if let err = loadJson(antigravityPath, into: &json) { return err }
-            var group: [String: Any] = (json["agentglow"] as? [String: Any]) ?? [:]
+            json.removeValue(forKey: legacyMarker)
+            var group: [String: Any] = (json[marker] as? [String: Any]) ?? [:]
             let decisionMatcher = "ask_question|ask_user_question|notify_user|request_user_input"
             group["enabled"] = true
             group["PreInvocation"] = [["type": "command", "command": cmd("antigravity", "working", "empty"), "timeout": 5]]
@@ -171,7 +173,7 @@ final class AgentIntegrationManager: ObservableObject {
                 "hooks": [["type": "command", "command": cmd("antigravity", "working", "empty"), "timeout": 5]]
             ]]
             group["Stop"] = [["type": "command", "command": cmd("antigravity", "done", "empty"), "timeout": 5]]
-            json["agentglow"] = group
+            json[marker] = group
             result = writeJson(antigravityPath, json) ? nil : writeFailMsg(antigravityPath)
 
         case "claude-code":
@@ -232,7 +234,7 @@ final class AgentIntegrationManager: ObservableObject {
                 var arr = cleanedArray(hooks[ev])
                 arr.append([
                     "matcher": matcher,
-                    "hooks": [["name": "agentglow-\(ev.lowercased())", "type": "command", "command": cmd("gemini-cli", st, fmt), "timeout": 3000]]
+                    "hooks": [["name": "agentiris-\(ev.lowercased())", "type": "command", "command": cmd("gemini-cli", st, fmt), "timeout": 3000]]
                 ])
                 hooks[ev] = arr
             }
@@ -314,12 +316,12 @@ final class AgentIntegrationManager: ObservableObject {
         guard writeJson(dshHooksPath, hooks) else { return writeFailMsg(dshHooksPath) }
 
         let fragment = """
-# >>> agentglow-begin >>>
-- id: agentglow-hooks
+# >>> agentiris-begin >>>
+- id: agentiris-hooks
   name: "@deepseek-ai/dsh-hooks-claude-code"
   config:
     configPath: \(dshHooksPath)
-# <<< agentglow-end <<<
+# <<< agentiris-end <<<
 """
         guard writeText(dshPatchFragmentPath, fragment, backupExisting: false) else {
             return writeFailMsg(dshPatchFragmentPath)
@@ -332,8 +334,8 @@ PATCH="\(dshProfilePatchPath)"
 FRAGMENT="\(dshPatchFragmentPath)"
 BRIDGE="@deepseek-ai/dsh-hooks-claude-code"
 
-if grep -q "agentglow-begin" "$PATCH" 2>/dev/null; then
-  echo "AgentGlow hooks 已在 profile 中启用。"
+if grep -q "agentiris-begin" "$PATCH" 2>/dev/null; then
+  echo "AgentIris hooks 已在 profile 中启用。"
   exit 0
 fi
 
@@ -342,15 +344,15 @@ cd "\(dshHarnessDir)"
 ./node_modules/.bin/dsh plugin --profile web add "$BRIDGE"
 
 echo "2) 备份 cordis.patch.yml..."
-cp "$PATCH" "$PATCH.agentglow.bak.$(date +%Y%m%d%H%M%S)"
+cp "$PATCH" "$PATCH.agentiris.bak.$(date +%Y%m%d%H%M%S)"
 
-echo "3) 合并 AgentGlow patch 片段..."
+echo "3) 合并 AgentIris patch 片段..."
 /usr/bin/python3 - "$PATCH" "$FRAGMENT" <<'PY'
 import pathlib, sys
 p, f = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 s = p.read_text() if p.exists() else ""
 frag = f.read_text().strip() + "\\n"
-if "agentglow-begin" in s:
+if "agentiris-begin" in s:
     print("already merged")
 else:
     body = [l for l in s.splitlines() if l.strip() and not l.strip().startswith("#")]
@@ -370,8 +372,8 @@ echo "完成。重启 DeepSeek Harness 后状态灯即可生效。"
         }
         _ = try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dshEnableScriptPath)
         lastNotice = L10n.tr(
-            "DeepSeek Harness 配置已生成，请运行 ~/.agentglow/enable-dsh.sh 完成启用",
-            "DeepSeek Harness hooks generated. Run ~/.agentglow/enable-dsh.sh to finish enabling."
+            "DeepSeek Harness 配置已生成，请运行 ~/.agentiris/enable-dsh.sh 完成启用",
+            "DeepSeek Harness hooks generated. Run ~/.agentiris/enable-dsh.sh to finish enabling."
         )
         return nil
     }
@@ -385,8 +387,8 @@ echo "完成。重启 DeepSeek Harness 后状态灯即可生效。"
             try? fm.moveItem(atPath: path, toPath: dest)
         }
         lastNotice = L10n.tr(
-            "已移除生成的 DSH 配置；若曾运行启用脚本，请手动删除 cordis.patch.yml 中的 agentglow 片段",
-            "Removed generated DSH hooks. If you ran the enable script, remove the agentglow block in cordis.patch.yml manually."
+            "已移除生成的 DSH 配置；若曾运行启用脚本，请手动删除 cordis.patch.yml 中的 agentiris 片段",
+            "Removed generated DSH hooks. If you ran the enable script, remove the agentiris block in cordis.patch.yml manually."
         )
     }
 
@@ -394,10 +396,11 @@ echo "完成。重启 DeepSeek Harness 后状态灯即可生效。"
     /// Refuses to touch the file when a top-level notify already exists, because a
     /// duplicate TOML key makes the whole config unparseable.
     private func installCodex() -> String? {
-        let begin = "# >>> agentglow-begin >>>"
-        let end = "# <<< agentglow-end <<<"
+        let begin = "# >>> agentiris-begin >>>"
+        let end = "# <<< agentiris-end <<<"
         let content = (try? String(contentsOfFile: codexPath, encoding: .utf8)) ?? ""
-        let cleaned = removeBlock(content, begin: begin, end: end)
+        let cleanedLegacy = removeBlock(content, begin: "# >>> agentglow-begin >>>", end: "# <<< agentglow-end <<<")
+        let cleaned = removeBlock(cleanedLegacy, begin: begin, end: end)
         let block = "\(begin)\nnotify = [\"/usr/bin/python3\", \"\(reporterPath)\", \"codex\", \"done\", \"empty\"]\n\(end)"
 
         var lines = cleaned.isEmpty ? [String]() : cleaned.components(separatedBy: "\n")
@@ -426,7 +429,8 @@ echo "完成。重启 DeepSeek Harness 后状态灯即可生效。"
             guard fm.fileExists(atPath: antigravityPath) else { break }
             var json: [String: Any] = [:]
             guard loadJson(antigravityPath, into: &json) == nil else { break }
-            json.removeValue(forKey: "agentglow")
+            json.removeValue(forKey: marker)
+            json.removeValue(forKey: legacyMarker)
             _ = writeJson(antigravityPath, json)
         case "claude-code": stripJsonHooks(claudePath)
         case "cursor": stripJsonHooks(cursorPath)
@@ -434,7 +438,8 @@ echo "完成。重启 DeepSeek Harness 后状态灯即可生效。"
         case "windsurf": stripJsonHooks(windsurfPath)
         case "codex":
             if let content = try? String(contentsOfFile: codexPath, encoding: .utf8) {
-                let cleaned = removeBlock(content, begin: "# >>> agentglow-begin >>>", end: "# <<< agentglow-end <<<")
+                let c1 = removeBlock(content, begin: "# >>> agentiris-begin >>>", end: "# <<< agentiris-end <<<")
+                let cleaned = removeBlock(c1, begin: "# >>> agentglow-begin >>>", end: "# <<< agentglow-end <<<")
                 _ = writeText(codexPath, cleaned.isEmpty ? "" : cleaned + "\n")
             }
         case "workbuddy-code": stripJsonHooks(codebuddyPath)
@@ -444,15 +449,38 @@ echo "完成。重启 DeepSeek Harness 后状态灯即可生效。"
         refresh()
     }
 
-    private func upgradeAntigravityHooksIfNeeded() {
-        guard fm.fileExists(atPath: antigravityPath) else { return }
-        var json: [String: Any] = [:]
-        guard loadJson(antigravityPath, into: &json) == nil,
-              let group = json["agentglow"] as? [String: Any],
-              group["PreToolUse"] == nil || group["PostToolUse"] == nil else {
-            return
+    /// Seamlessly migrates legacy AgentGlow hooks to AgentIris and ensures Antigravity
+    /// has PreToolUse/PostToolUse decision hooks enabled.
+    private func migrateLegacyAndUpgradeHooksIfNeeded() {
+        let targets: [(String, String)] = [
+            ("antigravity", antigravityPath),
+            ("claude-code", claudePath),
+            ("cursor", cursorPath),
+            ("gemini-cli", geminiPath),
+            ("codex", codexPath),
+            ("windsurf", windsurfPath),
+            ("workbuddy-code", codebuddyPath)
+        ]
+        var migratedAny = false
+        for (id, path) in targets {
+            guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { continue }
+            if text.contains(legacyMarker) && !text.contains(marker) {
+                _ = install(id: id)
+                migratedAny = true
+            }
         }
-        _ = install(id: "antigravity")
+        if fm.fileExists(atPath: antigravityPath) {
+            var json: [String: Any] = [:]
+            if loadJson(antigravityPath, into: &json) == nil,
+               let group = json[marker] as? [String: Any],
+               group["PreToolUse"] == nil || group["PostToolUse"] == nil {
+                _ = install(id: "antigravity")
+                migratedAny = true
+            }
+        }
+        if migratedAny {
+            refresh()
+        }
     }
 
     private func cmd(_ agent: String, _ state: String, _ fmt: String) -> String {
@@ -543,7 +571,7 @@ if not skip_send:
         req = urllib.request.Request(
             "http://127.0.0.1:4789/hook",
             data=payload,
-            headers={"Content-Type": "application/json", "X-AgentGlow": "1"},
+            headers={"Content-Type": "application/json", "X-AgentIris": "1"},
             method="POST",
         )
         urllib.request.urlopen(req, timeout=0.25).read()
@@ -610,7 +638,7 @@ sys.exit(0)
             try content.write(toFile: path, atomically: true, encoding: .utf8)
             return true
         } catch {
-            NSLog("[AgentGlow] write failed for \(path): \(error)")
+            NSLog("[AgentIris] write failed for \(path): \(error)")
             return false
         }
     }
@@ -629,8 +657,8 @@ sys.exit(0)
     }
 
     /// Returns true only if a JSON config contains real user/tool settings beyond
-    /// hooks written by AgentGlow itself (prevents ghost detections from prior installs).
-    private func jsonHasNonAgentGlowContent(_ path: String, ignoreVersionOnly: Bool = false) -> Bool {
+    /// hooks written by AgentIris (or legacy AgentGlow) itself.
+    private func jsonHasNonManagedContent(_ path: String, ignoreVersionOnly: Bool = false) -> Bool {
         guard fm.fileExists(atPath: path),
               let data = fm.contents(atPath: path),
               let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
@@ -638,6 +666,7 @@ sys.exit(0)
         }
         var copy = raw
         copy.removeValue(forKey: marker)
+        copy.removeValue(forKey: legacyMarker)
         if var hooks = copy["hooks"] as? [String: Any] {
             for k in Array(hooks.keys) {
                 if let arr = hooks[k] as? [Any] {
@@ -672,7 +701,7 @@ sys.exit(0)
 
     private func fileContainsMarker(_ path: String) -> Bool {
         guard let s = try? String(contentsOfFile: path, encoding: .utf8) else { return false }
-        return s.contains(marker)
+        return s.contains(marker) || s.contains(legacyMarker)
     }
 
     private func cleanedArray(_ value: Any?) -> [Any] {
@@ -680,7 +709,7 @@ sys.exit(0)
         return arr.filter { item in
             guard let data = try? JSONSerialization.data(withJSONObject: item),
                   let str = String(data: data, encoding: .utf8) else { return true }
-            return !str.contains(marker)
+            return !str.contains(marker) && !str.contains(legacyMarker)
         }
     }
 

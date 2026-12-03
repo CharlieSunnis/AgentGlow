@@ -9,7 +9,7 @@ import Foundation
 /// coexists with the WorkBuddy Code CLI hook integration.
 final class WorkBuddyDesktopProbe {
     private let engine: AgentStateEngine
-    private let probeQueue = DispatchQueue(label: "com.agentglow.workbuddy-probe", qos: .utility)
+    private let probeQueue = DispatchQueue(label: "com.agentiris.workbuddy-probe", qos: .utility)
     private var timer: Timer?
     private var lastSize: [String: UInt64] = [:]
     private var lastChange: [String: Date] = [:]

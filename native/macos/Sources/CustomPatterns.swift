@@ -172,7 +172,7 @@ final class PatternStore: ObservableObject {
     static let shared = PatternStore()
     static let editableStates: [AgentLightState] = [.working, .waiting, .done, .error, .stalled]
 
-    private static let storageKey = "agentglow.customPatterns.v1"
+    private static let storageKey = "agentiris.customPatterns.v1"
 
     static let presets: [LedPatternPreset] = [
         LedPatternPreset(

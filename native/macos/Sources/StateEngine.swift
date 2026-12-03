@@ -70,7 +70,7 @@ final class AgentStateEngine: ObservableObject {
 
     var onStateChange: ((AgentLightState, Bool) -> Void)?
 
-    private static let completionKey = "agentglow.lastCompletion"
+    private static let completionKey = "agentiris.lastCompletion"
 
     init() {
         let stored = UserDefaults.standard.string(forKey: Self.completionKey) ?? ""

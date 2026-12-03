@@ -8,7 +8,7 @@ dist/
 dist-native/
 out/
 
-# Local dev workspace files (excluded from AgentGlow repository)
+# Local dev workspace files (excluded from AgentIris repository)
 node_modules/
 src/
 sidecars/

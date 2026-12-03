@@ -142,13 +142,14 @@ final class AppController: ObservableObject {
     let integrations = AgentIntegrationManager()
     let patternStore = PatternStore.shared
     let patternEditor: PatternEditorController
+    let phoneNotifier = NativePhoneNotifier()
     let server: LocalHookServer
     let workbuddyProbe: WorkBuddyDesktopProbe
 
     @Published var workbuddyDesktopInstalled: Bool = false
     @Published var workbuddyProbeEnabled: Bool = true {
         didSet {
-            UserDefaults.standard.set(workbuddyProbeEnabled, forKey: "agentglow.workbuddyProbe")
+            UserDefaults.standard.set(workbuddyProbeEnabled, forKey: "agentiris.workbuddyProbe")
             if workbuddyProbeEnabled && workbuddyDesktopInstalled {
                 workbuddyProbe.start()
             } else {
@@ -163,6 +164,7 @@ final class AppController: ObservableObject {
     @Published var hoveredAgentId: String?
     @Published var workbuddyExpanded: Bool = true
     @Published var showingPatternEditor: Bool = false
+    @Published var showingPhonePush: Bool = false
 
     // Two-phase physical MagSafe optical state: fade-out -> switch color -> fade-in
     @Published var visualLedColor: MagSafeColor = .system
@@ -182,7 +184,7 @@ final class AppController: ObservableObject {
         self.server = LocalHookServer(engine: engine, port: 4789)
         self.workbuddyProbe = WorkBuddyDesktopProbe(engine: engine)
         self.workbuddyDesktopInstalled = WorkBuddyDesktopProbe.isInstalled()
-        if let stored = UserDefaults.standard.object(forKey: "agentglow.workbuddyProbe") as? Bool {
+        if let stored = UserDefaults.standard.object(forKey: "agentiris.workbuddyProbe") as? Bool {
             self.workbuddyProbeEnabled = stored
         }
         if #available(macOS 13.0, *) {
@@ -193,6 +195,9 @@ final class AppController: ObservableObject {
             self?.driver.reloadPatterns(nextMap)
         }
         patternEditor.onToast = { [weak self] msg in
+            self?.showToast(msg)
+        }
+        phoneNotifier.onToast = { [weak self] msg in
             self?.showToast(msg)
         }
 
@@ -234,11 +239,30 @@ final class AppController: ObservableObject {
         engine.onStateChange = { [weak self] state, hasManual in
             guard let self = self else { return }
             self.driver.updateState(state, forcePreview: hasManual)
+            self.phoneNotifier.handleStateTransition(state: state, sessions: self.engine.sessions, lidClosed: self.driver.lidClosed)
             self.onStatusTooltipRefresh?()
         }
 
+        driver.$lidClosed
+            .removeDuplicates()
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] closed in
+                guard let self, closed else { return }
+                let st = self.engine.effectiveState
+                if st == .waiting || st == .error || st == .stalled {
+                    self.phoneNotifier.handleStateTransition(state: st, sessions: self.engine.sessions, lidClosed: true)
+                }
+            }
+            .store(in: &cancellables)
+
         driver.onLidOpen = { [weak self] in
             self?.engine.clearDoneSessions()
+            self?.phoneNotifier.handleLidOpened()
+        }
+
+        driver.onUnpluggedToBattery = { [weak self] in
+            self?.showToast(L10n.tr("已切电池供电，合盖休眠已自动恢复防发烫", "Switched to battery — clamshell sleep restored for safety"))
         }
 
         server.onFailure = { [weak self] msg in
@@ -248,13 +272,13 @@ final class AppController: ObservableObject {
         // If the previous process died without a clean shutdown, disablesleep=1 may
         // still be set system-wide. Recover it on launch instead of leaving the machine awake.
         let defaults = UserDefaults.standard
-        let hadPreviousRun = defaults.object(forKey: "agentglow.cleanExit") != nil
-        let wasClean = defaults.bool(forKey: "agentglow.cleanExit")
+        let hadPreviousRun = defaults.object(forKey: "agentiris.cleanExit") != nil
+        let wasClean = defaults.bool(forKey: "agentiris.cleanExit")
         if hadPreviousRun && !wasClean {
             driver.recoverStaleNoSleep()
-            NSLog("[AgentGlow] recovered stale SleepDisabled after unclean exit")
+            NSLog("[AgentIris] recovered stale SleepDisabled after unclean exit")
         }
-        defaults.set(false, forKey: "agentglow.cleanExit")
+        defaults.set(false, forKey: "agentiris.cleanExit")
 
         server.start()
         driver.start()
@@ -269,6 +293,7 @@ final class AppController: ObservableObject {
             AgentVisualCatalog.invalidateCache()
         }
         driver.refreshPrivilegeAndSleepStatus()
+        phoneNotifier.refreshAuthStatus()
         integrations.refresh()
         let wb = WorkBuddyDesktopProbe.isInstalled()
         if wb != workbuddyDesktopInstalled {
@@ -293,11 +318,15 @@ final class AppController: ObservableObject {
             if showingPatternEditor {
                 closePatternEditor()
             }
+            if showingPhonePush {
+                showingPhonePush = false
+            }
         }
         updateUiClockTimer()
     }
 
     func openPatternEditor() {
+        showingPhonePush = false
         showingPatternEditor = true
         patternEditor.open()
     }
@@ -305,6 +334,18 @@ final class AppController: ObservableObject {
     func closePatternEditor() {
         patternEditor.close()
         showingPatternEditor = false
+    }
+
+    func openPhonePush() {
+        if showingPatternEditor {
+            closePatternEditor()
+        }
+        phoneNotifier.refreshAuthStatus()
+        showingPhonePush = true
+    }
+
+    func closePhonePush() {
+        showingPhonePush = false
     }
 
     func launchAgent(_ row: AgentRowModel) {
@@ -480,7 +521,7 @@ final class AppController: ObservableObject {
 
     func setAutoStart(_ enabled: Bool) {
         if driver.isRunningFromDiskImage {
-            showToast(L10n.tr("请先将 AgentGlow 拖入「应用程序」文件夹", "Move AgentGlow to Applications first"))
+            showToast(L10n.tr("请先将 AgentIris 拖入「应用程序」文件夹", "Move AgentIris to Applications first"))
             return
         }
         if #available(macOS 13.0, *) {
@@ -522,7 +563,7 @@ final class AppController: ObservableObject {
         driver.shutdownSync()
         server.stop()
         workbuddyProbe.stop()
-        UserDefaults.standard.set(true, forKey: "agentglow.cleanExit")
+        UserDefaults.standard.set(true, forKey: "agentiris.cleanExit")
     }
 }
 
@@ -583,6 +624,7 @@ struct PopoverContentView: View {
     @ObservedObject var driver: MagSafeDriver
     @ObservedObject var integrations: AgentIntegrationManager
     @ObservedObject var patternEditor: PatternEditorController
+    @ObservedObject var phoneNotifier: NativePhoneNotifier
     @ObservedObject var l10n: L10n = L10n.shared
 
     var body: some View {
@@ -596,13 +638,18 @@ struct PopoverContentView: View {
                     driver: driver,
                     onBack: { app.closePatternEditor() }
                 )
+            } else if app.showingPhonePush {
+                PhonePushView(
+                    notifier: phoneNotifier,
+                    onBack: { app.closePhonePush() }
+                )
             } else {
                 let model = app.buildAgentRows()
                 VStack(alignment: .leading, spacing: 11) {
                     if driver.isRunningFromDiskImage {
                         warningBanner(L10n.tr(
-                            "请先将 AgentGlow 拖入「应用程序」文件夹后再运行",
-                            "Move AgentGlow to Applications before running"
+                            "请先将 AgentIris 拖入「应用程序」文件夹后再运行",
+                            "Move AgentIris to Applications before running"
                         ))
                     }
                     if let hwErr = driver.hardwareError {
@@ -715,7 +762,7 @@ struct PopoverContentView: View {
             }
 
             VStack(alignment: .leading, spacing: 3) {
-                Text("AgentGlow")
+                Text("AgentIris")
                     .font(.subheadline.weight(.semibold))
                 Text(heroSubtitle(activeCount: activeCount))
                     .font(.caption)
@@ -1085,15 +1132,65 @@ struct PopoverContentView: View {
 
     private var settingsCard: some View {
         VStack(alignment: .leading, spacing: 9) {
-            Toggle(L10n.tr("合盖不休眠", "Prevent Clamshell Sleep"), isOn: $driver.preventClamshellSleep)
-                .toggleStyle(.switch)
-                .controlSize(.small)
+            HStack(spacing: 6) {
+                Text(L10n.tr("合盖不休眠", "Prevent Clamshell Sleep"))
+                if !driver.onACPower && driver.preventClamshellSleep {
+                    Text(L10n.tr("电池供电已暂停", "Paused on battery"))
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.orange)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(Color.orange.opacity(0.14), in: Capsule())
+                }
+                Spacer()
+                Toggle("", isOn: $driver.preventClamshellSleep)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+            }
 
             Divider().opacity(0.18)
 
             Toggle(L10n.tr("仅合盖时接管指示灯", "LED Only When Lid Closed"), isOn: $driver.lidOnly)
                 .toggleStyle(.switch)
                 .controlSize(.small)
+
+            Divider().opacity(0.18)
+
+            HStack(spacing: 6) {
+                Button(action: {
+                    app.openPhonePush()
+                }) {
+                    HStack(spacing: 5) {
+                        Text(L10n.tr("手机推送（iCloud）", "Phone Push (iCloud)"))
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(L10n.tr("配置零第三方软件的原生 iCloud 提醒事项手机推送", "Configure zero-app native iCloud Reminders phone push"))
+
+                Spacer()
+
+                if phoneNotifier.enabled {
+                    Text("\(phoneNotifier.graceSeconds)s")
+                        .font(.system(size: 10, weight: .medium, design: .rounded))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(Color.white.opacity(0.08), in: Capsule())
+                }
+
+                Toggle("", isOn: Binding(
+                    get: { phoneNotifier.enabled },
+                    set: { phoneNotifier.setEnabledWithAuthorization($0) }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+            }
 
             Divider().opacity(0.18)
 
@@ -1240,7 +1337,7 @@ struct PopoverContentView: View {
 // MARK: - Native Menu Bar Popover Delegate
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
-    private static let reopenNotification = Notification.Name("com.agentglow.openPopover")
+    private static let reopenNotification = Notification.Name("com.agentiris.openPopover")
 
     private var controller: AppController?
     private var statusItem: NSStatusItem?
@@ -1360,7 +1457,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         appMenu.addItem(closeItem)
         appMenu.addItem(.separator())
 
-        let quitItem = NSMenuItem(title: L10n.tr("退出 AgentGlow", "Quit AgentGlow"), action: #selector(quitApp), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: L10n.tr("退出 AgentIris", "Quit AgentIris"), action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
         appMenu.addItem(quitItem)
 
@@ -1385,7 +1482,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             engine: controller.engine,
             driver: controller.driver,
             integrations: controller.integrations,
-            patternEditor: controller.patternEditor
+            patternEditor: controller.patternEditor,
+            phoneNotifier: controller.phoneNotifier
         )
         let hosting = NSHostingController(rootView: view)
         // Prevent NSPopover's dynamic 13pt arrow safe-area inset from shifting SwiftUI layout on open.
@@ -1604,13 +1702,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     private func toolTipText() -> String {
-        guard let controller = controller else { return "AgentGlow" }
+        guard let controller = controller else { return "AgentIris" }
         let st = controller.engine.effectiveState.displayName
         let n = controller.engine.sessions.count
         if n == 0 {
-            return "AgentGlow · \(st)"
+            return "AgentIris · \(st)"
         }
-        return L10n.tr("AgentGlow · \(st) · \(n) 个活跃会话", "AgentGlow · \(st) · \(n) active")
+        return L10n.tr("AgentIris · \(st) · \(n) 个活跃会话", "AgentIris · \(st) · \(n) active")
     }
 
     @objc private func quitApp() {
@@ -1622,7 +1720,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 }
 
 @main
-enum AgentGlowEntry {
+enum AgentIrisEntry {
     static func main() {
         let app = NSApplication.shared
         let delegate = AppDelegate()

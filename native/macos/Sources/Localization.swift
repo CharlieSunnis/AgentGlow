@@ -20,7 +20,7 @@ enum AppLanguage: String, CaseIterable, Identifiable {
 final class L10n: ObservableObject {
     static let shared = L10n()
 
-    private static let storageKey = "agentglow.language"
+    private static let storageKey = "agentiris.language"
 
     @Published var preference: AppLanguage {
         didSet {

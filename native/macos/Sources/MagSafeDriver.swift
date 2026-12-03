@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import IOKit.ps
 
 enum MagSafeColor: String, Codable {
     case system
@@ -11,6 +12,7 @@ enum MagSafeColor: String, Codable {
 final class MagSafeDriver: ObservableObject {
     @Published private(set) var hardwareActive: Bool = false
     @Published private(set) var lidClosed: Bool = false
+    @Published private(set) var onACPower: Bool = true
     @Published private(set) var hasPrivilege: Bool = false
     @Published private(set) var sleepDisabledActual: Bool = false
     @Published private(set) var liveLedColor: MagSafeColor = .system
@@ -30,9 +32,13 @@ final class MagSafeDriver: ObservableObject {
         didSet {
             UserDefaults.standard.set(preventClamshellSleep, forKey: "preventClamshellSleep")
             if hardwareActive {
-                if preventClamshellSleep && noSleepForTask { enableNoSleep() } else { disableNoSleep() }
+                if shouldKeepAwake { enableNoSleep() } else { disableNoSleep() }
             }
         }
+    }
+
+    private var shouldKeepAwake: Bool {
+        hardwareActive && preventClamshellSleep && noSleepForTask && onACPower
     }
 
     private var currentState: AgentLightState = .idle
@@ -48,10 +54,12 @@ final class MagSafeDriver: ObservableObject {
     private var cachedPrivilege: Bool = false
     private var privilegeCheckTick: Int = 0
     private var wakeObserver: NSObjectProtocol?
+    private var powerRunLoopSource: CFRunLoopSource?
     private var didShutdown: Bool = false
-    private let hwQueue = DispatchQueue(label: "com.agentglow.magsafe", qos: .userInitiated)
+    private let hwQueue = DispatchQueue(label: "com.agentiris.magsafe", qos: .userInitiated)
 
     var onLidOpen: (() -> Void)?
+    var onUnpluggedToBattery: (() -> Void)?
 
     // Generous dwell times (>=350ms) strictly chained AFTER each SMC write completes.
     // All active patterns avoid macOS native solid charging LEDs and pure-amber fault blinks.
@@ -94,6 +102,7 @@ final class MagSafeDriver: ObservableObject {
         self.lidOnly = defaults.object(forKey: "lidOnly") as? Bool ?? true
         self.preventClamshellSleep = defaults.object(forKey: "preventClamshellSleep") as? Bool ?? true
         self.activePatterns = PatternStore.shared.driverPatternMap()
+        self.onACPower = Self.readOnACPowerSync()
 
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification,
@@ -101,13 +110,17 @@ final class MagSafeDriver: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             guard let self = self, self.hardwareActive else { return }
+            self.onACPower = Self.readOnACPowerSync()
             self.lastHwColor = nil
-            if self.preventClamshellSleep && self.noSleepForTask {
+            if self.shouldKeepAwake {
                 self.enableNoSleep()
+            } else {
+                self.disableNoSleep()
             }
             self.restartPatternLoop()
         }
 
+        installPowerSourceObserver()
         refreshPrivilegeAndSleepStatus()
     }
 
@@ -115,6 +128,59 @@ final class MagSafeDriver: ObservableObject {
         if let obs = wakeObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(obs)
         }
+        removePowerSourceObserver()
+    }
+
+    private func installPowerSourceObserver() {
+        let context = UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque())
+        if let src = IOPSNotificationCreateRunLoopSource({ ctx in
+            guard let ctx else { return }
+            let driver = Unmanaged<MagSafeDriver>.fromOpaque(ctx).takeUnretainedValue()
+            driver.handlePowerSourceChange()
+        }, context)?.takeRetainedValue() {
+            powerRunLoopSource = src
+            CFRunLoopAddSource(CFRunLoopGetMain(), src, .commonModes)
+        }
+    }
+
+    private func removePowerSourceObserver() {
+        if let src = powerRunLoopSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), src, .commonModes)
+            powerRunLoopSource = nil
+        }
+    }
+
+    private func handlePowerSourceChange() {
+        let ac = Self.readOnACPowerSync()
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let wasOnAC = self.onACPower
+            if ac != wasOnAC {
+                self.onACPower = ac
+                if !ac {
+                    // Safety safeguard: immediately restore normal macOS sleep when unplugged
+                    // so closing the lid and putting the MacBook into a bag never overheats it.
+                    self.disableNoSleep()
+                    if self.noSleepForTask && self.preventClamshellSleep {
+                        self.onUnpluggedToBattery?()
+                    }
+                    NSLog("[AgentIris] switched to battery power — immediately restored SleepDisabled=0")
+                } else if self.shouldKeepAwake {
+                    self.enableNoSleep()
+                    NSLog("[AgentIris] reconnected AC power while task active — re-enabled clamshell no-sleep")
+                }
+            }
+        }
+    }
+
+    private static func readOnACPowerSync() -> Bool {
+        guard let snapshot = IOPSCopyPowerSourcesInfo()?.takeRetainedValue() else {
+            return true
+        }
+        if let sourceType = IOPSGetProvidingPowerSourceType(snapshot)?.takeUnretainedValue() as String? {
+            return sourceType == kIOPMACPowerKey
+        }
+        return true
     }
 
     var isRunningFromDiskImage: Bool {
@@ -128,7 +194,7 @@ final class MagSafeDriver: ObservableObject {
                 return bundled
             }
         }
-        return "/Applications/AgentGlow.app/Contents/Resources/magsafe_led"
+        return "/Applications/AgentIris.app/Contents/Resources/magsafe_led"
     }
 
     func refreshPrivilegeAndSleepStatus() {
@@ -167,7 +233,7 @@ final class MagSafeDriver: ObservableObject {
 
     func setupPrivilege(completion: @escaping (Bool, String) -> Void) {
         if isRunningFromDiskImage {
-            completion(false, L10n.tr("请先将 AgentGlow 拖入「应用程序」文件夹再授权", "Move AgentGlow to Applications before authorizing"))
+            completion(false, L10n.tr("请先将 AgentIris 拖入「应用程序」文件夹再授权", "Move AgentIris to Applications before authorizing"))
             return
         }
 
@@ -178,8 +244,8 @@ final class MagSafeDriver: ObservableObject {
         // Encode the rule as base64 so a quote in the username or app path can never
         // break out of the single-quoted printf and inject a root shell command.
         let encoded = Data((rule + "\n").utf8).base64EncodedString()
-        let tmpFile = "/tmp/agentglow.sudoers.\(ProcessInfo.processInfo.processIdentifier)"
-        let shellCmd = "printf '%s' '\(encoded)' | /usr/bin/base64 -D > \(tmpFile) && chown root:wheel \(tmpFile) && chmod 0440 \(tmpFile) && /usr/sbin/visudo -cf \(tmpFile) && mv -f \(tmpFile) /etc/sudoers.d/agentglow || { rm -f \(tmpFile); exit 1; }"
+        let tmpFile = "/tmp/agentiris.sudoers.\(ProcessInfo.processInfo.processIdentifier)"
+        let shellCmd = "printf '%s' '\(encoded)' | /usr/bin/base64 -D > \(tmpFile) && chown root:wheel \(tmpFile) && chmod 0440 \(tmpFile) && /usr/sbin/visudo -cf \(tmpFile) && mv -f \(tmpFile) /etc/sudoers.d/agentiris && rm -f /etc/sudoers.d/agentglow || { rm -f \(tmpFile); exit 1; }"
         let escapedShell = shellCmd
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
@@ -209,7 +275,7 @@ final class MagSafeDriver: ObservableObject {
                             self.hasPrivilege = verified
                             if verified {
                                 self.hardwareError = nil
-                                if self.hardwareActive && self.preventClamshellSleep && self.noSleepForTask {
+                                if self.shouldKeepAwake {
                                     self.enableNoSleep()
                                 }
                                 if self.hardwareActive {
@@ -284,11 +350,11 @@ final class MagSafeDriver: ObservableObject {
         }
     }
 
-    /// Clamshell no-sleep follows real agent activity, not app launch.
+    /// Clamshell no-sleep follows real agent activity AND requires AC power (never holds awake on battery).
     func setNoSleepForActiveTask(_ active: Bool) {
         noSleepForTask = active
         guard hardwareActive else { return }
-        if active && preventClamshellSleep { enableNoSleep() } else { disableNoSleep() }
+        if shouldKeepAwake { enableNoSleep() } else { disableNoSleep() }
     }
 
     /// Recovery path for a previous crash / SIGKILL that left disablesleep=1 behind.
@@ -310,7 +376,7 @@ final class MagSafeDriver: ObservableObject {
                     self.runSudoSync(["/usr/bin/pmset", "-a", "disablesleep", "0"])
                     let actual = self.readActualSleepDisabledSync()
                     DispatchQueue.main.async { self.sleepDisabledActual = actual }
-                    NSLog("[AgentGlow] cleared stale SleepDisabled on startup fallback")
+                    NSLog("[AgentIris] cleared stale SleepDisabled on startup fallback")
                 }
             }
         }
@@ -318,7 +384,7 @@ final class MagSafeDriver: ObservableObject {
 
     /// Explicitly removes the NOPASSWD sudoers rule (called from the menu bar).
     func removePrivilege(completion: @escaping (Bool, String) -> Void) {
-        let script = "do shell script \"rm -f /etc/sudoers.d/agentglow\" with administrator privileges"
+        let script = "do shell script \"rm -f /etc/sudoers.d/agentiris /etc/sudoers.d/agentglow\" with administrator privileges"
         hwQueue.async { [weak self] in
             autoreleasepool {
                 guard let self else { return }
@@ -351,8 +417,9 @@ final class MagSafeDriver: ObservableObject {
         hardwareActive = true
         lastHwColor = nil
 
-        // Never disable sleep just because the app was opened.
-        if noSleepForTask && preventClamshellSleep {
+        // Never disable sleep just because the app was opened, and never while on battery.
+        onACPower = Self.readOnACPowerSync()
+        if shouldKeepAwake {
             enableNoSleep()
         } else {
             disableNoSleep()
@@ -390,6 +457,7 @@ final class MagSafeDriver: ObservableObject {
         loopGeneration += 1
         pollTimer?.invalidate()
         pollTimer = nil
+        removePowerSourceObserver()
 
         hwQueue.sync {
             autoreleasepool {
@@ -451,7 +519,14 @@ final class MagSafeDriver: ObservableObject {
         guard pollTimer == nil else { return }
         pollTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
             guard let self = self else { return }
-            let wantsNoSleep = self.hardwareActive && self.noSleepForTask && self.preventClamshellSleep
+            let acNow = Self.readOnACPowerSync()
+            if acNow != self.onACPower {
+                self.onACPower = acNow
+                if !acNow {
+                    self.disableNoSleep()
+                }
+            }
+            let wantsNoSleep = self.shouldKeepAwake
             self.hwQueue.async { [weak self] in
                 autoreleasepool {
                     guard let self = self else { return }
@@ -463,9 +538,14 @@ final class MagSafeDriver: ObservableObject {
                     let priv = self.cachedPrivilege
                     var sleepDis = self.readActualSleepDisabledSync()
 
-                    // Self-heal only while a task is actually running.
+                    // Self-heal only while a task is actually running on AC power;
+                    // if on battery and somehow SleepDisabled=1, force-clear it immediately.
                     if wantsNoSleep && priv && !sleepDis {
                         self.runSudoSync(["/usr/bin/pmset", "-a", "disablesleep", "1"])
+                        sleepDis = self.readActualSleepDisabledSync()
+                    } else if !wantsNoSleep && priv && sleepDis {
+                        self.stopCaffeinateOnQueue()
+                        self.runSudoSync(["/usr/bin/pmset", "-a", "disablesleep", "0"])
                         sleepDis = self.readActualSleepDisabledSync()
                     }
 

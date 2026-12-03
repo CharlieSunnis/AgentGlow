@@ -5,7 +5,7 @@ final class LocalHookServer {
     let port: UInt16
     private let engine: AgentStateEngine
     private var listener: NWListener?
-    private let queue = DispatchQueue(label: "com.agentglow.http", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "com.agentiris.http", qos: .userInitiated)
 
     /// Called on the main queue when the listener cannot bind (e.g. port already taken).
     var onFailure: ((String) -> Void)?
@@ -28,16 +28,16 @@ final class LocalHookServer {
                 guard let self else { return }
                 switch state {
                 case .ready:
-                    NSLog("[AgentGlow] hook server ready on 127.0.0.1:\(self.port)")
+                    NSLog("[AgentIris] hook server ready on 127.0.0.1:\(self.port)")
                 case .failed(let error):
                     let msg = L10n.tr(
                         "端口 \(self.port) 监听失败：\(error.localizedDescription)。Agent 状态上报将失效。",
                         "Failed to listen on port \(self.port): \(error.localizedDescription). Agent status hooks will not work."
                     )
-                    NSLog("[AgentGlow] \(msg)")
+                    NSLog("[AgentIris] \(msg)")
                     DispatchQueue.main.async { self.onFailure?(msg) }
                 case .cancelled:
-                    NSLog("[AgentGlow] hook server cancelled")
+                    NSLog("[AgentIris] hook server cancelled")
                 default:
                     break
                 }
@@ -50,7 +50,7 @@ final class LocalHookServer {
                 "HTTP 服务启动失败：\(error.localizedDescription)",
                 "HTTP server failed to start: \(error.localizedDescription)"
             )
-            NSLog("[AgentGlow] \(msg)")
+            NSLog("[AgentIris] \(msg)")
             DispatchQueue.main.async { self.onFailure?(msg) }
         }
     }

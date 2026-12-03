@@ -4,13 +4,13 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 MAC_DIR="$ROOT_DIR/native/macos"
 OUT_DIR="$ROOT_DIR/dist-native"
-APP_NAME="AgentGlow"
-VERSION="1.0.2"
-BUILD_NUMBER="3"
+APP_NAME="AgentIris"
+VERSION="1.0.3"
+BUILD_NUMBER="4"
 APP_BUNDLE="$OUT_DIR/${APP_NAME}.app"
-DMG_PATH="$OUT_DIR/AgentGlow-${VERSION}-mac-arm64.dmg"
+DMG_PATH="$OUT_DIR/AgentIris-${VERSION}-mac-arm64.dmg"
 
-rm -rf "$APP_BUNDLE" "$OUT_DIR"/AgentGlow-*-mac-*.dmg "$OUT_DIR/dmg-stage"
+rm -rf "$APP_BUNDLE" "$OUT_DIR"/AgentGlow.app "$OUT_DIR"/AgentGlow-*-mac-*.dmg "$OUT_DIR"/AgentIris-*-mac-*.dmg "$OUT_DIR/dmg-stage"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 
 echo "1) Compiling pure ARM64 magsafe_led SMC helper..."
@@ -30,12 +30,14 @@ SOURCES=(
   "$MAC_DIR/Sources/AgentIntegrations.swift"
   "$MAC_DIR/Sources/WorkBuddyDesktopProbe.swift"
   "$MAC_DIR/Sources/AgentIcons.swift"
+  "$MAC_DIR/Sources/PhoneNotifier.swift"
+  "$MAC_DIR/Sources/PhonePushView.swift"
   "$MAC_DIR/Sources/PatternEditorView.swift"
   "$MAC_DIR/Sources/AppMain.swift"
 )
 
 swiftc -O -swift-version 5 -target arm64-apple-macos14.0 \
-  -framework AppKit -framework SwiftUI -framework Network -framework ServiceManagement \
+  -framework AppKit -framework SwiftUI -framework Network -framework ServiceManagement -framework EventKit -framework IOKit \
   "${SOURCES[@]}" -o "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 chmod +x "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 
@@ -56,15 +58,15 @@ cat << EOF > "$APP_BUNDLE/Contents/Info.plist"
     <string>zh_CN</string>
   </array>
   <key>CFBundleExecutable</key>
-  <string>AgentGlow</string>
+  <string>AgentIris</string>
   <key>CFBundleIconFile</key>
   <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
-  <string>com.agentglow.macos</string>
+  <string>com.agentiris.macos</string>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleName</key>
-  <string>AgentGlow</string>
+  <string>AgentIris</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
@@ -81,6 +83,10 @@ cat << EOF > "$APP_BUNDLE/Contents/Info.plist"
   <true/>
   <key>NSHighResolutionCapable</key>
   <true/>
+  <key>NSRemindersFullAccessUsageDescription</key>
+  <string>AgentIris uses a dedicated iCloud Reminders list ("AgentIris") to natively push agent alerts to your iPhone and Apple Watch without any third-party app.</string>
+  <key>NSRemindersUsageDescription</key>
+  <string>AgentIris uses a dedicated iCloud Reminders list ("AgentIris") to natively push agent alerts to your iPhone and Apple Watch without any third-party app.</string>
 </dict>
 </plist>
 EOF
@@ -92,7 +98,7 @@ echo "5) Creating compressed ARM64 DMG..."
 mkdir -p "$OUT_DIR/dmg-stage"
 cp -R "$APP_BUNDLE" "$OUT_DIR/dmg-stage/"
 ln -s /Applications "$OUT_DIR/dmg-stage/Applications"
-hdiutil create -volname "AgentGlow" -srcfolder "$OUT_DIR/dmg-stage" -ov -format UDZO "$DMG_PATH" >/dev/null
+hdiutil create -volname "AgentIris" -srcfolder "$OUT_DIR/dmg-stage" -ov -format UDZO "$DMG_PATH" >/dev/null
 rm -rf "$OUT_DIR/dmg-stage"
 
 echo "✅ Pure ARM64 Liquid Glass build complete!"
