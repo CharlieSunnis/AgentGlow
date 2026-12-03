@@ -43,6 +43,7 @@ final class MagSafeDriver: ObservableObject {
 
     private var currentState: AgentLightState = .idle
     private var forcePreview: Bool = false
+    private var ledMutedForQuiet: Bool = false
     private var editorOverridePattern: [(MagSafeColor, Double)]?
     private var activePatterns: [AgentLightState: [(MagSafeColor, Double)]] = MagSafeDriver.defaultPatterns
     private var lastHwColor: MagSafeColor?
@@ -338,6 +339,15 @@ final class MagSafeDriver: ObservableObject {
         }
     }
 
+    func setLedMutedForQuiet(_ muted: Bool) {
+        guard ledMutedForQuiet != muted else { return }
+        ledMutedForQuiet = muted
+        if hardwareActive && editorOverridePattern == nil {
+            lastHwColor = nil
+            restartPatternLoop()
+        }
+    }
+
     func updateState(_ state: AgentLightState, forcePreview: Bool) {
         guard state != currentState || forcePreview != self.forcePreview else { return }
         self.currentState = state
@@ -612,7 +622,7 @@ final class MagSafeDriver: ObservableObject {
         let (color, delay) = pattern[stepIndex % pattern.count]
         stepIndex = (stepIndex + 1) % pattern.count
 
-        let physicalShouldYield = !isEditorPreview && lidOnly && !lidClosed && !forcePreview
+        let physicalShouldYield = !isEditorPreview && (ledMutedForQuiet || (lidOnly && !lidClosed && !forcePreview))
         let needSystemReset = physicalShouldYield && (lastHwColor != .system)
         if physicalShouldYield {
             lastHwColor = .system

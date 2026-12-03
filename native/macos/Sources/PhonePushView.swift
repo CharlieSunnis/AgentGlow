@@ -2,6 +2,7 @@ import SwiftUI
 
 struct PhonePushView: View {
     @ObservedObject var notifier: NativePhoneNotifier
+    @ObservedObject var quiet: QuietModeController
     @ObservedObject var l10n: L10n = L10n.shared
     let onBack: () -> Void
 
@@ -10,10 +11,18 @@ struct PhonePushView: View {
 
         VStack(alignment: .leading, spacing: 10) {
             headerBar
-            statusAndTestCard
-            triggerRulesCard
-            statesCard
-            footnoteBar
+
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 10) {
+                    statusAndTestCard
+                    triggerRulesCard
+                    statesCard
+                    quietHoursCard
+                    advancedWebhookCard
+                    footnoteBar
+                }
+            }
+            .frame(maxHeight: 540)
         }
     }
 
@@ -34,7 +43,7 @@ struct PhonePushView: View {
 
             Spacer()
 
-            Text(L10n.tr("原生手机推送", "Native Phone Push"))
+            Text(L10n.tr("手机推送与勿扰", "Phone Push & Quiet"))
                 .font(.subheadline.weight(.semibold))
 
             Spacer()
@@ -78,7 +87,7 @@ struct PhonePushView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(L10n.tr("iCloud 提醒事项推送", "iCloud Reminders Push"))
+                    Text(L10n.tr("iCloud 原生提醒推送", "iCloud Reminders Push"))
                         .font(.callout.weight(.semibold))
                     Text(syncSubtitle)
                         .font(.caption2)
@@ -118,7 +127,7 @@ struct PhonePushView: View {
                         Label(
                             notifier.isBusy
                                 ? L10n.tr("正在同步至 iCloud...", "Syncing to iCloud...")
-                                : L10n.tr("测试推送到手机（10 秒后响铃）", "Send Test Push (~10s)"),
+                                : L10n.tr("测试原生推送到手机（10 秒后响铃）", "Send Native Test Push (~10s)"),
                             systemImage: "bell.badge.fill"
                         )
                         .font(.caption2.weight(.semibold))
@@ -212,7 +221,7 @@ struct PhonePushView: View {
 
     private var statesCard: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(L10n.tr("触发推送的状态", "Notify On States"))
+            Text(L10n.tr("触发推送的状态（自动携带项目名）", "Notify On States (Includes Project Name)"))
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
 
@@ -237,6 +246,177 @@ struct PhonePushView: View {
                     color: Color(red: 0.22, green: 0.84, blue: 0.76),
                     isOn: $notifier.notifyDone
                 )
+            }
+        }
+        .padding(12)
+        .liquidGlassCard(cornerRadius: 15)
+    }
+
+    private var quietHoursCard: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 6) {
+                Button(action: {
+                    notifier.showQuietHoursSection.toggle()
+                }) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "moon.fill")
+                            .font(.caption2)
+                            .foregroundStyle(quiet.quietHoursEnabled ? .indigo : .secondary)
+                        Text(L10n.tr("夜间勿扰时段", "Quiet Hours"))
+                            .font(.callout.weight(.medium))
+                        Text(quiet.scheduleLabel)
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                            .rotationEffect(.degrees(notifier.showQuietHoursSection ? 90 : 0))
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+
+                Toggle("", isOn: $quiet.quietHoursEnabled)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+            }
+
+            if notifier.showQuietHoursSection {
+                Divider().opacity(0.18)
+
+                HStack(spacing: 8) {
+                    hourStepper(label: L10n.tr("开始", "Start"), hour: $quiet.startHour)
+                    Spacer()
+                    hourStepper(label: L10n.tr("结束", "End"), hour: $quiet.endHour)
+                }
+
+                Toggle(L10n.tr("勿扰期间同时暂停物理闪灯（仍保持合盖运行）", "Also mute LED during quiet hours"), isOn: $quiet.muteLedDuringQuiet)
+                    .font(.caption)
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+            }
+        }
+        .padding(12)
+        .liquidGlassCard(cornerRadius: 15)
+    }
+
+    private func hourStepper(label: String, hour: Binding<Int>) -> some View {
+        HStack(spacing: 5) {
+            Text(label)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            Button(action: { hour.wrappedValue = (hour.wrappedValue + 23) % 24 }) {
+                Image(systemName: "minus")
+                    .font(.system(size: 9, weight: .bold))
+                    .frame(width: 18, height: 18)
+                    .background(Color.white.opacity(0.08), in: Circle())
+            }
+            .buttonStyle(.plain)
+            Text(String(format: "%02d:00", hour.wrappedValue))
+                .font(.caption.monospacedDigit().weight(.semibold))
+                .frame(width: 42)
+            Button(action: { hour.wrappedValue = (hour.wrappedValue + 1) % 24 }) {
+                Image(systemName: "plus")
+                    .font(.system(size: 9, weight: .bold))
+                    .frame(width: 18, height: 18)
+                    .background(Color.white.opacity(0.08), in: Circle())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var advancedWebhookCard: some View {
+        let provider = notifier.detectedWebhookProvider
+        return VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 6) {
+                Button(action: {
+                    notifier.showWebhookSection.toggle()
+                }) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "paperplane.fill")
+                            .font(.caption2)
+                            .foregroundStyle(notifier.webhookEnabled ? .teal : .secondary)
+                        Text(L10n.tr("进阶：Webhook / Bark", "Advanced: Webhook / Bark"))
+                            .font(.callout.weight(.medium))
+                        if provider != .empty {
+                            Text(provider.label)
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(provider.isValid ? .teal : .orange)
+                                .padding(.horizontal, 5.5)
+                                .padding(.vertical, 1.5)
+                                .background((provider.isValid ? Color.teal : Color.orange).opacity(0.16), in: Capsule())
+                        }
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                            .rotationEffect(.degrees(notifier.showWebhookSection ? 90 : 0))
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+
+                Toggle("", isOn: $notifier.webhookEnabled)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+            }
+
+            if notifier.showWebhookSection {
+                Divider().opacity(0.18)
+
+                Text(L10n.tr(
+                    "粘贴 Bark / 飞书 / 企微 / 钉钉 / ntfy / Discord / Slack 或通用 Webhook 地址，自动识别协议：",
+                    "Paste a Bark, Feishu, WeCom, DingTalk, ntfy, Discord, Slack, or JSON Webhook URL:"
+                ))
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+                TextField("https://api.day.app/<key>/", text: $notifier.webhookURL)
+                    .textFieldStyle(.plain)
+                    .font(.caption.monospaced())
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 7)
+                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(
+                                provider == .invalid ? Color.orange.opacity(0.5) : Color.white.opacity(0.10),
+                                lineWidth: 1
+                            )
+                    )
+
+                HStack(spacing: 8) {
+                    Button(action: {
+                        notifier.sendTestWebhook()
+                    }) {
+                        Label(
+                            notifier.isWebhookBusy
+                                ? L10n.tr("发送中...", "Sending...")
+                                : L10n.tr("测试 Webhook 直推", "Test Webhook"),
+                            systemImage: "bolt.horizontal.fill"
+                        )
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 5)
+                    }
+                    .buttonStyle(.plain)
+                    .liquidGlassPill(tint: provider.isValid ? .teal : nil)
+                    .disabled(!provider.isValid || notifier.isWebhookBusy)
+
+                    if let status = notifier.lastWebhookStatus {
+                        Text(status)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                }
             }
         }
         .padding(12)
@@ -277,8 +457,8 @@ struct PhonePushView: View {
                 .font(.system(size: 10))
                 .foregroundStyle(.tertiary)
             Text(L10n.tr(
-                "零第三方 App · 专用 AgentIris 列表 · 开盖自动清理且绝不上传代码",
-                "Zero extra apps · Dedicated AgentIris list · Auto-cleans on lid open"
+                "仅发送状态与项目目录名摘要，绝不上传任何代码或对话原文",
+                "Only status & workspace folder name are sent — never code or prompts"
             ))
             .font(.system(size: 10))
             .foregroundStyle(.tertiary)

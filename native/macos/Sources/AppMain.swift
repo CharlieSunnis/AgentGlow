@@ -19,6 +19,7 @@ struct AgentRowModel: Identifiable {
     let sessionCount: Int
     let lastUpdatedAt: Date?
     let detail: String
+    let project: String
     var children: [AgentRowModel] = []
 
     var isActive: Bool { activeState != .idle }
@@ -143,6 +144,9 @@ final class AppController: ObservableObject {
     let patternStore = PatternStore.shared
     let patternEditor: PatternEditorController
     let phoneNotifier = NativePhoneNotifier()
+    let quiet = QuietModeController()
+    let edgeIris = EdgeIrisOverlayController()
+    let updateChecker = ReleaseUpdateChecker()
     let server: LocalHookServer
     let workbuddyProbe: WorkBuddyDesktopProbe
 
@@ -239,9 +243,26 @@ final class AppController: ObservableObject {
         engine.onStateChange = { [weak self] state, hasManual in
             guard let self = self else { return }
             self.driver.updateState(state, forcePreview: hasManual)
-            self.phoneNotifier.handleStateTransition(state: state, sessions: self.engine.sessions, lidClosed: self.driver.lidClosed)
+            self.phoneNotifier.handleStateTransition(
+                state: state,
+                sessions: self.engine.sessions,
+                lidClosed: self.driver.lidClosed,
+                suppressedByQuiet: self.quiet.isPushSuppressed
+            )
             self.onStatusTooltipRefresh?()
         }
+
+        quiet.onSuppressionChanged = { [weak self] in
+            guard let self else { return }
+            self.driver.setLedMutedForQuiet(self.quiet.isLedSuppressed)
+            self.edgeIris.setSuppressed(self.quiet.isLedSuppressed)
+            if self.quiet.isPushSuppressed {
+                self.phoneNotifier.handleSuppressionActivated()
+            }
+            self.onStatusTooltipRefresh?()
+        }
+        driver.setLedMutedForQuiet(quiet.isLedSuppressed)
+        edgeIris.setSuppressed(quiet.isLedSuppressed)
 
         driver.$lidClosed
             .removeDuplicates()
@@ -251,7 +272,12 @@ final class AppController: ObservableObject {
                 guard let self, closed else { return }
                 let st = self.engine.effectiveState
                 if st == .waiting || st == .error || st == .stalled {
-                    self.phoneNotifier.handleStateTransition(state: st, sessions: self.engine.sessions, lidClosed: true)
+                    self.phoneNotifier.handleStateTransition(
+                        state: st,
+                        sessions: self.engine.sessions,
+                        lidClosed: true,
+                        suppressedByQuiet: self.quiet.isPushSuppressed
+                    )
                 }
             }
             .store(in: &cancellables)
@@ -286,15 +312,20 @@ final class AppController: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
             self?.driver.armStartupNoSleepFallback()
         }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5.0) { [weak self] in
+            self?.updateChecker.checkIfDue()
+        }
     }
 
     func refreshAllDetected(clearIcons: Bool = false) {
         if clearIcons {
             AgentVisualCatalog.invalidateCache()
         }
+        quiet.recompute()
         driver.refreshPrivilegeAndSleepStatus()
         phoneNotifier.refreshAuthStatus()
         integrations.refresh()
+        updateChecker.checkIfDue()
         let wb = WorkBuddyDesktopProbe.isInstalled()
         if wb != workbuddyDesktopInstalled {
             workbuddyDesktopInstalled = wb
@@ -380,9 +411,9 @@ final class AppController: ObservableObject {
         var builtIds = Set<String>()
         var visible: [AgentRowModel] = []
 
-        func sessionSummary(for agentId: String) -> (AgentLightState, Int, Date?, String) {
+        func sessionSummary(for agentId: String) -> (AgentLightState, Int, Date?, String, String) {
             guard let list = grouped[agentId], !list.isEmpty else {
-                return (.idle, 0, nil, "")
+                return (.idle, 0, nil, "", "")
             }
             var best = list[0]
             var newest = list[0].updatedAt
@@ -393,13 +424,13 @@ final class AppController: ObservableObject {
                 }
                 if s.updatedAt > newest { newest = s.updatedAt }
             }
-            return (best.state, list.count, newest, best.detail)
+            return (best.state, list.count, newest, best.detail, best.project)
         }
 
         // Prepare WorkBuddy Desktop client row first so it nests cleanly under WorkBuddy Code.
         let wbDesktopId = "workbuddy-desktop"
         builtIds.insert(wbDesktopId)
-        let (wbSt, wbCnt, wbUpd, wbDetail) = sessionSummary(for: wbDesktopId)
+        let (wbSt, wbCnt, wbUpd, wbDetail, wbProject) = sessionSummary(for: wbDesktopId)
         let wbDesktopRow: AgentRowModel? = (workbuddyDesktopInstalled || wbCnt > 0)
             ? AgentRowModel(
                 id: wbDesktopId,
@@ -408,13 +439,14 @@ final class AppController: ObservableObject {
                 activeState: wbSt,
                 sessionCount: wbCnt,
                 lastUpdatedAt: wbUpd,
-                detail: wbDetail
+                detail: wbDetail,
+                project: wbProject
             )
             : nil
 
         for item in integrations.items {
             builtIds.insert(item.id)
-            let (st, cnt, upd, detail) = sessionSummary(for: item.id)
+            let (st, cnt, upd, detail, proj) = sessionSummary(for: item.id)
             if item.id == "workbuddy-code" {
                 let nested = wbDesktopRow.map { [$0] } ?? []
                 guard item.detected || cnt > 0 || !nested.isEmpty else { continue }
@@ -426,6 +458,7 @@ final class AppController: ObservableObject {
                     sessionCount: cnt,
                     lastUpdatedAt: upd,
                     detail: detail,
+                    project: proj,
                     children: nested
                 ))
             } else {
@@ -437,14 +470,15 @@ final class AppController: ObservableObject {
                     activeState: st,
                     sessionCount: cnt,
                     lastUpdatedAt: upd,
-                    detail: detail
+                    detail: detail,
+                    project: proj
                 ))
             }
         }
 
         // Any ad-hoc / custom HTTP webhook or manual preview sessions
         for (agentId, _) in grouped where !builtIds.contains(agentId) {
-            let (st, cnt, upd, detail) = sessionSummary(for: agentId)
+            let (st, cnt, upd, detail, proj) = sessionSummary(for: agentId)
             visible.append(AgentRowModel(
                 id: agentId,
                 name: AgentVisualCatalog.displayName(for: agentId),
@@ -452,7 +486,8 @@ final class AppController: ObservableObject {
                 activeState: st,
                 sessionCount: cnt,
                 lastUpdatedAt: upd,
-                detail: detail
+                detail: detail,
+                project: proj
             ))
         }
 
@@ -558,6 +593,8 @@ final class AppController: ObservableObject {
         guard !didShutdown else { return }
         didShutdown = true
         patternEditor.close()
+        quiet.stop()
+        edgeIris.stop()
         uiClockTimer?.invalidate()
         uiClockTimer = nil
         driver.shutdownSync()
@@ -625,6 +662,9 @@ struct PopoverContentView: View {
     @ObservedObject var integrations: AgentIntegrationManager
     @ObservedObject var patternEditor: PatternEditorController
     @ObservedObject var phoneNotifier: NativePhoneNotifier
+    @ObservedObject var quiet: QuietModeController
+    @ObservedObject var edgeIris: EdgeIrisOverlayController
+    @ObservedObject var updateChecker: ReleaseUpdateChecker
     @ObservedObject var l10n: L10n = L10n.shared
 
     var body: some View {
@@ -641,6 +681,7 @@ struct PopoverContentView: View {
             } else if app.showingPhonePush {
                 PhonePushView(
                     notifier: phoneNotifier,
+                    quiet: quiet,
                     onBack: { app.closePhonePush() }
                 )
             } else {
@@ -762,8 +803,45 @@ struct PopoverContentView: View {
             }
 
             VStack(alignment: .leading, spacing: 3) {
-                Text("AgentIris")
-                    .font(.subheadline.weight(.semibold))
+                HStack(spacing: 5) {
+                    Text("AgentIris")
+                        .font(.subheadline.weight(.semibold))
+                    if let qBadge = quiet.statusBadgeText(now: app.uiNow) {
+                        Button(action: {
+                            if quiet.isSnoozed {
+                                quiet.cancelSnooze()
+                                app.showToast(L10n.tr("已恢复灯效与手机推送", "LED & push alerts resumed"))
+                            } else {
+                                app.openPhonePush()
+                            }
+                        }) {
+                            Text(qBadge)
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(.indigo)
+                                .padding(.horizontal, 5.5)
+                                .padding(.vertical, 1.5)
+                                .background(Color.indigo.opacity(0.18), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .help(quiet.isSnoozed
+                            ? L10n.tr("点击立即恢复提醒", "Click to resume alerts now")
+                            : L10n.tr("当前处于勿扰时段，点击调整", "Quiet hours active — click to configure"))
+                    }
+                    if let newVer = updateChecker.availableVersion {
+                        Button(action: {
+                            updateChecker.openReleasePage()
+                        }) {
+                            Text("v\(newVer) ↗")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(.teal)
+                                .padding(.horizontal, 5.5)
+                                .padding(.vertical, 1.5)
+                                .background(Color.teal.opacity(0.18), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .help(L10n.tr("发现新版本 v\(newVer)，点击前往下载", "New release v\(newVer) available — click to download"))
+                    }
+                }
                 Text(heroSubtitle(activeCount: activeCount))
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -931,6 +1009,16 @@ struct PopoverContentView: View {
                                 Text(row.name)
                                     .font(.callout.weight(.medium))
                                     .lineLimit(1)
+                                if row.isActive && !row.project.isEmpty {
+                                    Text(row.project)
+                                        .font(.system(size: 9.5, weight: .medium))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                        .padding(.horizontal, 5.5)
+                                        .padding(.vertical, 1)
+                                        .background(Color.white.opacity(0.08), in: Capsule())
+                                }
                                 if row.sessionCount > 1 {
                                     Text("×\(row.sessionCount)")
                                         .font(.system(size: 10, weight: .semibold, design: .rounded))
@@ -1157,12 +1245,19 @@ struct PopoverContentView: View {
 
             Divider().opacity(0.18)
 
+            Toggle(L10n.tr("屏幕顶边微光（外接屏适用）", "Top-Edge Iris Glow"), isOn: $edgeIris.enabled)
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .help(L10n.tr("在屏幕顶部边缘投射极细呼吸微光，不插 MagSafe 时也能感知状态", "Projects a subtle click-through glow along the top screen edge"))
+
+            Divider().opacity(0.18)
+
             HStack(spacing: 6) {
                 Button(action: {
                     app.openPhonePush()
                 }) {
                     HStack(spacing: 5) {
-                        Text(L10n.tr("手机推送（iCloud）", "Phone Push (iCloud)"))
+                        Text(L10n.tr("手机推送与勿扰", "Phone Push & Quiet"))
                         Image(systemName: "chevron.right")
                             .font(.system(size: 9.5, weight: .semibold))
                             .foregroundStyle(.tertiary)
@@ -1170,11 +1265,18 @@ struct PopoverContentView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(L10n.tr("配置零第三方软件的原生 iCloud 提醒事项手机推送", "Configure zero-app native iCloud Reminders phone push"))
+                .help(L10n.tr("配置 iCloud 原生手机推送、Webhook/Bark 及夜间勿扰时段", "Configure native iCloud push, Webhook/Bark, and Quiet Hours"))
 
                 Spacer()
 
-                if phoneNotifier.enabled {
+                if phoneNotifier.webhookEnabled && phoneNotifier.detectedWebhookProvider.isValid {
+                    Text(phoneNotifier.detectedWebhookProvider.label)
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(.teal)
+                        .padding(.horizontal, 5.5)
+                        .padding(.vertical, 1.5)
+                        .background(Color.teal.opacity(0.14), in: Capsule())
+                } else if phoneNotifier.enabled {
                     Text("\(phoneNotifier.graceSeconds)s")
                         .font(.system(size: 10, weight: .medium, design: .rounded))
                         .foregroundStyle(.secondary)
@@ -1483,7 +1585,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             driver: controller.driver,
             integrations: controller.integrations,
             patternEditor: controller.patternEditor,
-            phoneNotifier: controller.phoneNotifier
+            phoneNotifier: controller.phoneNotifier,
+            quiet: controller.quiet,
+            edgeIris: controller.edgeIris,
+            updateChecker: controller.updateChecker
         )
         let hosting = NSHostingController(rootView: view)
         // Prevent NSPopover's dynamic 13pt arrow safe-area inset from shifting SwiftUI layout on open.
@@ -1524,6 +1629,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     @objc private func togglePopover(_ sender: Any?) {
+        if let event = NSApp.currentEvent,
+           event.type == .rightMouseUp || (event.type == .leftMouseUp && event.modifierFlags.contains(.control)) {
+            showQuickContextMenu()
+            return
+        }
         if let pop = popover, pop.isShown {
             closePopover()
         } else {
@@ -1532,6 +1642,132 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             }
             showPopover()
         }
+    }
+
+    private func showQuickContextMenu() {
+        guard let item = statusItem, let controller = controller else { return }
+        closePopover()
+        controller.quiet.recompute()
+
+        let menu = NSMenu()
+
+        let headerTitle = toolTipText()
+        let headerItem = NSMenuItem(title: headerTitle, action: nil, keyEquivalent: "")
+        headerItem.isEnabled = false
+        menu.addItem(headerItem)
+        menu.addItem(.separator())
+
+        if controller.quiet.isSnoozed {
+            let rem = controller.quiet.remainingSnoozeMinutes()
+            let resumeItem = NSMenuItem(
+                title: L10n.tr("立即恢复提醒（剩余 \(rem) 分钟）", "Resume Alerts Now (\(rem)m left)"),
+                action: #selector(ctxCancelSnooze),
+                keyEquivalent: ""
+            )
+            resumeItem.target = self
+            menu.addItem(resumeItem)
+        } else {
+            let snoozeItem = NSMenuItem(
+                title: L10n.tr("暂停灯效与推送 30 分钟", "Snooze LED & Push (30m)"),
+                action: #selector(ctxSnooze30),
+                keyEquivalent: ""
+            )
+            snoozeItem.target = self
+            menu.addItem(snoozeItem)
+        }
+
+        let resetItem = NSMenuItem(
+            title: L10n.tr("重置指示灯", "Reset LED"),
+            action: #selector(ctxResetLed),
+            keyEquivalent: ""
+        )
+        resetItem.target = self
+        resetItem.isEnabled = !controller.engine.sessions.isEmpty
+        menu.addItem(resetItem)
+
+        menu.addItem(.separator())
+
+        let edgeItem = NSMenuItem(
+            title: L10n.tr("屏幕顶边微光", "Top-Edge Iris Glow"),
+            action: #selector(ctxToggleEdgeIris),
+            keyEquivalent: ""
+        )
+        edgeItem.target = self
+        edgeItem.state = controller.edgeIris.enabled ? .on : .off
+        menu.addItem(edgeItem)
+
+        let pushItem = NSMenuItem(
+            title: L10n.tr("原生手机推送（iCloud）", "Native Phone Push (iCloud)"),
+            action: #selector(ctxTogglePhonePush),
+            keyEquivalent: ""
+        )
+        pushItem.target = self
+        pushItem.state = controller.phoneNotifier.enabled ? .on : .off
+        menu.addItem(pushItem)
+
+        let quietItem = NSMenuItem(
+            title: L10n.tr("夜间勿扰（\(controller.quiet.scheduleLabel)）", "Quiet Hours (\(controller.quiet.scheduleLabel))"),
+            action: #selector(ctxToggleQuietHours),
+            keyEquivalent: ""
+        )
+        quietItem.target = self
+        quietItem.state = controller.quiet.quietHoursEnabled ? .on : .off
+        menu.addItem(quietItem)
+
+        menu.addItem(.separator())
+
+        let openItem = NSMenuItem(
+            title: L10n.tr("打开主面板", "Open Panel"),
+            action: #selector(ctxOpenPopover),
+            keyEquivalent: ""
+        )
+        openItem.target = self
+        menu.addItem(openItem)
+
+        let quitItem = NSMenuItem(
+            title: L10n.tr("退出 AgentIris", "Quit AgentIris"),
+            action: #selector(quitApp),
+            keyEquivalent: "q"
+        )
+        quitItem.target = self
+        menu.addItem(quitItem)
+
+        item.menu = menu
+        item.button?.performClick(nil)
+        item.menu = nil
+    }
+
+    @objc private func ctxSnooze30() {
+        controller?.quiet.snooze(minutes: 30)
+        controller?.showToast(L10n.tr("已暂停灯效与推送 30 分钟", "Snoozed LED & push for 30 minutes"))
+    }
+
+    @objc private func ctxCancelSnooze() {
+        controller?.quiet.cancelSnooze()
+        controller?.showToast(L10n.tr("已恢复灯效与推送", "LED & push alerts resumed"))
+    }
+
+    @objc private func ctxResetLed() {
+        controller?.engine.clearAll()
+    }
+
+    @objc private func ctxToggleEdgeIris() {
+        guard let ctrl = controller else { return }
+        ctrl.edgeIris.enabled.toggle()
+    }
+
+    @objc private func ctxTogglePhonePush() {
+        guard let ctrl = controller else { return }
+        ctrl.phoneNotifier.setEnabledWithAuthorization(!ctrl.phoneNotifier.enabled)
+    }
+
+    @objc private func ctxToggleQuietHours() {
+        guard let ctrl = controller else { return }
+        ctrl.quiet.quietHoursEnabled.toggle()
+    }
+
+    @objc private func ctxOpenPopover() {
+        showPopover()
     }
 
     private func showPopover() {
@@ -1699,16 +1935,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         img.isTemplate = false
         button.image = img
         button.toolTip = toolTipText()
+        controller?.edgeIris.update(color: statusLitColor, intensity: intensity)
     }
 
     private func toolTipText() -> String {
         guard let controller = controller else { return "AgentIris" }
         let st = controller.engine.effectiveState.displayName
         let n = controller.engine.sessions.count
-        if n == 0 {
-            return "AgentIris · \(st)"
+        var base = n == 0
+            ? "AgentIris · \(st)"
+            : L10n.tr("AgentIris · \(st) · \(n) 个活跃会话", "AgentIris · \(st) · \(n) active")
+        if let q = controller.quiet.statusBadgeText() {
+            base += " · \(q)"
         }
-        return L10n.tr("AgentIris · \(st) · \(n) 个活跃会话", "AgentIris · \(st) · \(n) active")
+        return base
     }
 
     @objc private func quitApp() {

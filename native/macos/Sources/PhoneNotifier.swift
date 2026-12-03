@@ -9,14 +9,62 @@ enum RemindersAuthState: Equatable {
     case denied
 }
 
-/// Zero-third-party-app native push notifications from Mac to iPhone & Apple Watch
-/// via Apple EventKit Reminders synced over the user's own iCloud account.
-///
-/// How it avoids both spam and Reminders clutter:
-/// - Writes exclusively into a dedicated "AgentIris" reminder list (never touches personal lists).
-/// - Schedules the alarm `graceSeconds` ahead (10s / 15s / 30s), giving iCloud 3–8s to sync to iPhone/Watch
-///   BEFORE the alarm fires AND giving the user a grace window to respond/open the lid.
-/// - Opening the lid or resuming `.working`/`.idle` deletes pending & old AgentIris reminders cleanly.
+enum WebhookProvider: Equatable {
+    case empty
+    case invalid
+    case bark
+    case feishu
+    case wecom
+    case dingtalk
+    case ntfy
+    case discord
+    case slack
+    case generic
+
+    var label: String {
+        switch self {
+        case .empty: return ""
+        case .invalid: return L10n.tr("URL 无效", "Invalid URL")
+        case .bark: return "Bark"
+        case .feishu: return L10n.tr("飞书", "Feishu")
+        case .wecom: return L10n.tr("企业微信", "WeCom")
+        case .dingtalk: return L10n.tr("钉钉", "DingTalk")
+        case .ntfy: return "ntfy"
+        case .discord: return "Discord"
+        case .slack: return "Slack"
+        case .generic: return "Webhook"
+        }
+    }
+
+    var isValid: Bool {
+        self != .empty && self != .invalid
+    }
+
+    static func detect(from raw: String) -> WebhookProvider {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .empty }
+        guard let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              (scheme == "https" || scheme == "http"),
+              let host = url.host?.lowercased(), !host.isEmpty else {
+            return .invalid
+        }
+        let full = trimmed.lowercased()
+        if host.contains("api.day.app") || full.contains("/bark/") { return .bark }
+        if host.contains("open.feishu.cn") || host.contains("open.larksuite.com") { return .feishu }
+        if host.contains("qyapi.weixin.qq.com") { return .wecom }
+        if host.contains("oapi.dingtalk.com") { return .dingtalk }
+        if host.contains("ntfy.sh") || host.hasPrefix("ntfy.") { return .ntfy }
+        if host.contains("discord.com") || host.contains("discordapp.com") { return .discord }
+        if host.contains("hooks.slack.com") { return .slack }
+        return .generic
+    }
+}
+
+/// Native phone & watch push controller:
+/// 1) Primary (zero extra app): Apple EventKit Reminders synced via user's own iCloud ("AgentIris" list).
+/// 2) Optional Advanced channel: single-URL auto-detected Webhook (Bark / Feishu / WeCom / DingTalk / ntfy / Discord / Slack / JSON).
+/// Respects Away/Lid-Closed gating, Grace Delay (auto-cancels on lid open / resume), Quiet Hours, and Snooze.
 final class NativePhoneNotifier: ObservableObject {
     static let listTitle = "AgentIris"
     static let graceOptions: [Int] = [10, 15, 30]
@@ -31,18 +79,13 @@ final class NativePhoneNotifier: ObservableObject {
     }
 
     @Published var onlyWhenAway: Bool {
-        didSet {
-            UserDefaults.standard.set(onlyWhenAway, forKey: "agentiris.phonePush.onlyWhenAway")
-        }
+        didSet { UserDefaults.standard.set(onlyWhenAway, forKey: "agentiris.phonePush.onlyWhenAway") }
     }
 
     @Published var graceSeconds: Int {
         didSet {
             let clamped = Self.graceOptions.contains(graceSeconds) ? graceSeconds : 15
-            if clamped != graceSeconds {
-                graceSeconds = clamped
-                return
-            }
+            if clamped != graceSeconds { graceSeconds = clamped; return }
             UserDefaults.standard.set(graceSeconds, forKey: "agentiris.phonePush.graceSeconds")
         }
     }
@@ -60,17 +103,41 @@ final class NativePhoneNotifier: ObservableObject {
         didSet { UserDefaults.standard.set(notifyDone, forKey: "agentiris.phonePush.done") }
     }
 
+    // Optional collapsible Webhook / Bark channel
+    @Published var webhookEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(webhookEnabled, forKey: "agentiris.phonePush.webhookEnabled")
+            if !webhookEnabled { cancelPendingWebhook() }
+        }
+    }
+    @Published var webhookURL: String {
+        didSet { UserDefaults.standard.set(webhookURL, forKey: "agentiris.phonePush.webhookURL") }
+    }
+    @Published var showWebhookSection: Bool = false
+    @Published var showQuietHoursSection: Bool = false
+
     @Published private(set) var authState: RemindersAuthState = .notDetermined
     @Published private(set) var isICloudBacked: Bool = false
     @Published private(set) var syncSourceName: String = ""
     @Published private(set) var lastPushStatus: String?
+    @Published private(set) var lastWebhookStatus: String?
     @Published private(set) var isBusy: Bool = false
+    @Published private(set) var isWebhookBusy: Bool = false
+
+    var detectedWebhookProvider: WebhookProvider {
+        WebhookProvider.detect(from: webhookURL)
+    }
+
+    var anyChannelEnabled: Bool {
+        enabled || (webhookEnabled && detectedWebhookProvider.isValid)
+    }
 
     private let store = EKEventStore()
     private let queue = DispatchQueue(label: "com.agentiris.phonepush", qos: .utility)
     private var lastSentKey: String = ""
     private var lastSentAt: Date = .distantPast
     private var testCleanupWork: DispatchWorkItem?
+    private var pendingWebhookWork: DispatchWorkItem?
     private let cooldownSeconds: TimeInterval = 50
     private let awayIdleThresholdSeconds: TimeInterval = 45
 
@@ -86,6 +153,8 @@ final class NativePhoneNotifier: ObservableObject {
         self.notifyError = d.object(forKey: "agentiris.phonePush.error") as? Bool ?? true
         self.notifyStalled = d.object(forKey: "agentiris.phonePush.stalled") as? Bool ?? true
         self.notifyDone = d.object(forKey: "agentiris.phonePush.done") as? Bool ?? true
+        self.webhookEnabled = d.bool(forKey: "agentiris.phonePush.webhookEnabled")
+        self.webhookURL = d.string(forKey: "agentiris.phonePush.webhookURL") ?? ""
         refreshAuthStatus()
     }
 
@@ -94,34 +163,24 @@ final class NativePhoneNotifier: ObservableObject {
         let mapped: RemindersAuthState
         if #available(macOS 14.0, *) {
             switch status {
-            case .fullAccess:
-                mapped = .authorized
-            case .notDetermined:
-                mapped = .notDetermined
-            case .denied, .restricted, .writeOnly:
-                mapped = .denied
-            @unknown default:
-                mapped = .denied
+            case .fullAccess: mapped = .authorized
+            case .notDetermined: mapped = .notDetermined
+            case .denied, .restricted, .writeOnly: mapped = .denied
+            @unknown default: mapped = .denied
             }
         } else {
             switch status {
-            case .authorized:
-                mapped = .authorized
-            case .notDetermined:
-                mapped = .notDetermined
-            default:
-                mapped = .denied
+            case .authorized: mapped = .authorized
+            case .notDetermined: mapped = .notDetermined
+            default: mapped = .denied
             }
         }
 
         if DispatchQueue.isMain {
             authState = mapped
         } else {
-            DispatchQueue.main.async { [weak self] in
-                self?.authState = mapped
-            }
+            DispatchQueue.main.async { [weak self] in self?.authState = mapped }
         }
-
         if mapped == .authorized {
             inspectICloudSource()
         }
@@ -189,21 +248,31 @@ final class NativePhoneNotifier: ObservableObject {
 
     // MARK: - Live Agent State Integration
 
-    func handleStateTransition(state: AgentLightState, sessions: [AgentSession], lidClosed: Bool) {
-        // When human responded or agent resumed working/idle, cancel any pending grace-period reminder
-        // and wipe delivered AgentIris alerts so the Reminders app stays completely clean.
+    func handleStateTransition(
+        state: AgentLightState,
+        sessions: [AgentSession],
+        lidClosed: Bool,
+        suppressedByQuiet: Bool
+    ) {
         if state == .working || state == .idle {
             lastSentKey = ""
+            cancelPendingWebhook()
             if authState == .authorized {
                 clearAllManagedReminders()
             }
             return
         }
 
-        guard enabled, authState == .authorized else { return }
+        if suppressedByQuiet {
+            cancelPendingWebhook()
+            return
+        }
+
+        let wantICloud = enabled && authState == .authorized
+        let wantWebhook = webhookEnabled && detectedWebhookProvider.isValid
+        guard wantICloud || wantWebhook else { return }
         guard shouldNotify(for: state) else { return }
 
-        // Ignore synthetic manual previews from /state/... or manual UI tests.
         let realSessions = sessions.filter { $0.agent != "manual" }
         guard !realSessions.isEmpty else { return }
 
@@ -211,7 +280,6 @@ final class NativePhoneNotifier: ObservableObject {
             return
         }
 
-        // Pick the highest-priority session driving this state.
         guard let top = realSessions
             .filter({ $0.state == state })
             .sorted(by: { $0.updatedAt > $1.updatedAt })
@@ -228,23 +296,66 @@ final class NativePhoneNotifier: ObservableObject {
         lastSentAt = now
 
         let agentName = AgentVisualCatalog.displayName(for: top.agent)
-        let (title, notes, priority) = buildReminderPayload(agentName: agentName, state: state, detail: top.detail, now: now)
+        let (title, notes, priority) = buildReminderPayload(
+            agentName: agentName,
+            project: top.project,
+            state: state,
+            detail: top.detail,
+            now: now
+        )
         let lead = TimeInterval(max(10, graceSeconds))
 
-        scheduleReminder(title: title, notes: notes, priority: priority, delaySeconds: lead) { [weak self] ok, statusText in
-            DispatchQueue.main.async {
-                self?.lastPushStatus = statusText
-                if !ok {
-                    NSLog("[AgentIris] Phone push failed: \(statusText)")
+        if wantICloud {
+            scheduleReminder(title: title, notes: notes, priority: priority, delaySeconds: lead) { [weak self] ok, statusText in
+                DispatchQueue.main.async {
+                    self?.lastPushStatus = statusText
+                    if !ok { NSLog("[AgentIris] Phone push failed: \(statusText)") }
                 }
             }
+        }
+
+        if wantWebhook {
+            let capturedURL = webhookURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            let provider = WebhookProvider.detect(from: capturedURL)
+            cancelPendingWebhook()
+            let work = DispatchWorkItem { [weak self] in
+                self?.sendWebhookRequest(
+                    urlString: capturedURL,
+                    provider: provider,
+                    title: title,
+                    body: notes,
+                    agent: top.agent,
+                    project: top.project,
+                    state: state
+                ) { ok, msg in
+                    DispatchQueue.main.async {
+                        self?.lastWebhookStatus = msg
+                        if !ok { NSLog("[AgentIris] Webhook push failed: \(msg)") }
+                    }
+                }
+            }
+            pendingWebhookWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + lead, execute: work)
         }
     }
 
     func handleLidOpened() {
         lastSentKey = ""
+        cancelPendingWebhook()
         guard authState == .authorized else { return }
         clearAllManagedReminders()
+    }
+
+    func handleSuppressionActivated() {
+        cancelPendingWebhook()
+        if authState == .authorized {
+            clearAllManagedReminders()
+        }
+    }
+
+    private func cancelPendingWebhook() {
+        pendingWebhookWork?.cancel()
+        pendingWebhookWork = nil
     }
 
     func sendTestPush() {
@@ -265,6 +376,37 @@ final class NativePhoneNotifier: ObservableObject {
             return
         case .authorized:
             dispatchTestReminder()
+        }
+    }
+
+    func sendTestWebhook() {
+        let trimmed = webhookURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let provider = WebhookProvider.detect(from: trimmed)
+        guard provider.isValid else {
+            onToast?(L10n.tr("请先输入有效的 https:// Webhook 或 Bark 地址", "Enter a valid https:// Webhook or Bark URL first"))
+            return
+        }
+        isWebhookBusy = true
+        let stamp = Self.timeStamp(Date())
+        let title = L10n.tr("✨ AgentIris Webhook 测试", "✨ AgentIris Webhook Test")
+        let body = L10n.tr("通道已连通（\(provider.label)）· \(stamp)", "Connected via \(provider.label) · \(stamp)")
+        sendWebhookRequest(
+            urlString: trimmed,
+            provider: provider,
+            title: title,
+            body: body,
+            agent: "agentiris",
+            project: "AgentIris",
+            state: .waiting
+        ) { [weak self] ok, msg in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.isWebhookBusy = false
+                self.lastWebhookStatus = msg
+                self.onToast?(ok
+                    ? L10n.tr("\(provider.label) 测试推送已发送", "\(provider.label) test push sent")
+                    : msg)
+            }
         }
     }
 
@@ -338,6 +480,112 @@ final class NativePhoneNotifier: ObservableObject {
         }
     }
 
+    // MARK: - Webhook Transport (Zero Dependencies, Pure URLSession)
+
+    private func sendWebhookRequest(
+        urlString: String,
+        provider: WebhookProvider,
+        title: String,
+        body: String,
+        agent: String,
+        project: String,
+        state: AgentLightState,
+        completion: @escaping (Bool, String) -> Void
+    ) {
+        guard let url = URL(string: urlString) else {
+            completion(false, L10n.tr("Webhook URL 格式无效", "Invalid webhook URL"))
+            return
+        }
+
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8.0)
+        req.httpMethod = "POST"
+        req.setValue("AgentIris", forHTTPHeaderField: "User-Agent")
+
+        let urgent = (state == .waiting || state == .error)
+
+        switch provider {
+        case .bark:
+            req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+            var payload: [String: Any] = [
+                "title": title,
+                "body": body,
+                "group": "AgentIris"
+            ]
+            if urgent {
+                payload["level"] = "timeSensitive"
+            }
+            req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+
+        case .feishu:
+            req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+            let payload: [String: Any] = [
+                "msg_type": "text",
+                "content": ["text": "\(title)\n\(body)"]
+            ]
+            req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+
+        case .wecom:
+            req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+            let payload: [String: Any] = [
+                "msgtype": "markdown",
+                "markdown": ["content": "**\(title)**\n> \(body)"]
+            ]
+            req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+
+        case .dingtalk:
+            req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+            let payload: [String: Any] = [
+                "msgtype": "text",
+                "text": ["content": "\(title)\n\(body)"]
+            ]
+            req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+
+        case .ntfy:
+            req.setValue("text/plain; charset=utf-8", forHTTPHeaderField: "Content-Type")
+            let asciiTitle = title.unicodeScalars.filter { $0.isASCII }.map(String.init).joined().trimmingCharacters(in: .whitespaces)
+            req.setValue(asciiTitle.isEmpty ? "AgentIris Alert" : asciiTitle, forHTTPHeaderField: "Title")
+            req.setValue(urgent ? "4" : "3", forHTTPHeaderField: "Priority")
+            req.httpBody = "\(title)\n\(body)".data(using: .utf8)
+
+        case .discord:
+            req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+            let payload: [String: Any] = ["content": "**\(title)**\n\(body)"]
+            req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+
+        case .slack:
+            req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+            let payload: [String: Any] = ["text": "*\(title)*\n\(body)"]
+            req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+
+        case .generic, .empty, .invalid:
+            req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+            let payload: [String: Any] = [
+                "app": "AgentIris",
+                "agent": agent,
+                "project": project,
+                "state": state.rawValue,
+                "title": title,
+                "body": body,
+                "timestamp": ISO8601DateFormatter().string(from: Date())
+            ]
+            req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+        }
+
+        URLSession.shared.dataTask(with: req) { _, response, error in
+            if let error {
+                completion(false, L10n.tr("Webhook 发送失败：\(error.localizedDescription)", "Webhook failed: \(error.localizedDescription)"))
+                return
+            }
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if (200...299).contains(code) {
+                let stamp = Self.timeStamp(Date())
+                completion(true, L10n.tr("\(provider.label) 已送达 · \(stamp)", "\(provider.label) delivered · \(stamp)"))
+            } else {
+                completion(false, L10n.tr("\(provider.label) 返回 HTTP \(code)", "\(provider.label) returned HTTP \(code)"))
+            }
+        }.resume()
+    }
+
     // MARK: - Private EventKit Implementation
 
     private func shouldNotify(for state: AgentLightState) -> Bool {
@@ -352,7 +600,6 @@ final class NativePhoneNotifier: ObservableObject {
 
     private func isUserAway(lidClosed: Bool) -> Bool {
         if lidClosed { return true }
-        // kCGAnyInputEventType (UInt32.max): seconds since last keyboard, mouse, or trackpad input.
         if let anyInput = CGEventType(rawValue: UInt32.max) {
             let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: anyInput)
             if idle >= awayIdleThresholdSeconds {
@@ -362,33 +609,41 @@ final class NativePhoneNotifier: ObservableObject {
         return false
     }
 
-    private func buildReminderPayload(agentName: String, state: AgentLightState, detail: String, now: Date) -> (String, String, Int) {
+    private func buildReminderPayload(
+        agentName: String,
+        project: String,
+        state: AgentLightState,
+        detail: String,
+        now: Date
+    ) -> (String, String, Int) {
         let stamp = Self.timeStamp(now)
+        let cleanProj = project.trimmingCharacters(in: .whitespacesAndNewlines)
+        let subject = cleanProj.isEmpty ? agentName : "\(agentName) · \(cleanProj)"
         let cleanDetail = detail.trimmingCharacters(in: .whitespacesAndNewlines)
         let suffix = cleanDetail.isEmpty ? "" : " (\(cleanDetail))"
 
         switch state {
         case .waiting:
             return (
-                L10n.tr("⚡ \(agentName) 等待决策", "⚡ \(agentName) Needs Input"),
+                L10n.tr("⚡ \(subject) 等待决策", "⚡ \(subject) Needs Input"),
                 L10n.tr("需要你回到 Mac 确认权限或选择方案\(suffix) · \(stamp)", "Waiting for your approval or decision\(suffix) · \(stamp)"),
                 1
             )
         case .error:
             return (
-                L10n.tr("⚠️ \(agentName) 执行异常", "⚠️ \(agentName) Error"),
+                L10n.tr("⚠️ \(subject) 执行异常", "⚠️ \(subject) Error"),
                 L10n.tr("工具调用或任务执行出错\(suffix) · \(stamp)", "Tool execution or run failed\(suffix) · \(stamp)"),
                 1
             )
         case .stalled:
             return (
-                L10n.tr("⏸ \(agentName) 疑似卡住", "⏸ \(agentName) Stalled"),
+                L10n.tr("⏸ \(subject) 疑似卡住", "⏸ \(subject) Stalled"),
                 L10n.tr("会话已超过 2 分钟无新心跳 · \(stamp)", "No heartbeat for over 2 minutes · \(stamp)"),
                 5
             )
         case .done:
             return (
-                L10n.tr("✅ \(agentName) 任务完成", "✅ \(agentName) Completed"),
+                L10n.tr("✅ \(subject) 任务完成", "✅ \(subject) Completed"),
                 L10n.tr("后台任务已结束，随时可以验收 · \(stamp)", "Background task finished · \(stamp)"),
                 0
             )
@@ -439,7 +694,6 @@ final class NativePhoneNotifier: ObservableObject {
                 return
             }
 
-            // Keep the dedicated AgentIris list tidy by clearing stale items before adding the latest one.
             let pred = self.store.predicateForReminders(in: [cal])
             let sem = DispatchSemaphore(value: 0)
             var existing: [EKReminder] = []
@@ -482,22 +736,18 @@ final class NativePhoneNotifier: ObservableObject {
     }
 
     private func preferredSourceOnQueue() -> (EKSource?, Bool) {
-        // 1. Prefer iCloud CalDAV source so reminders sync automatically to iPhone & Apple Watch.
         if let icloud = store.sources.first(where: {
             $0.sourceType == .calDAV && $0.title.localizedCaseInsensitiveContains("icloud")
         }) {
             return (icloud, true)
         }
-        // 2. Next prefer the user's default reminders source if it is cloud-backed (CalDAV / Exchange).
         if let defSrc = store.defaultCalendarForNewReminders()?.source,
            defSrc.sourceType == .calDAV || defSrc.sourceType == .exchange {
             return (defSrc, true)
         }
-        // 3. Any other CalDAV / Exchange source.
         if let anyCloud = store.sources.first(where: { $0.sourceType == .calDAV || $0.sourceType == .exchange }) {
             return (anyCloud, true)
         }
-        // 4. Fallback to default or local source.
         let fallback = store.defaultCalendarForNewReminders()?.source
             ?? store.sources.first(where: { $0.sourceType == .local })
             ?? store.sources.first

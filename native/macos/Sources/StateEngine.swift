@@ -36,6 +36,7 @@ struct AgentSession: Identifiable {
     let agent: String
     let state: AgentLightState
     let detail: String
+    let project: String
     let updatedAt: Date
 }
 
@@ -100,7 +101,7 @@ final class AgentStateEngine: ObservableObject {
             if state == .working && s.agent != "manual" && age > snap.stallAfter {
                 state = .stalled
             }
-            liveSessions.append(AgentSession(id: s.id, agent: s.agent, state: state, detail: s.detail, updatedAt: updatedAt))
+            liveSessions.append(AgentSession(id: s.id, agent: s.agent, state: state, detail: s.detail, project: s.project, updatedAt: updatedAt))
         }
 
         var best: AgentLightState = .idle
@@ -114,6 +115,7 @@ final class AgentStateEngine: ObservableObject {
                 "agent": s.agent,
                 "state": s.state.rawValue,
                 "detail": s.detail,
+                "project": s.project,
                 "ageSeconds": max(0, Int(now.timeIntervalSince(s.updatedAt)))
             ]
         }
@@ -143,12 +145,14 @@ final class AgentStateEngine: ObservableObject {
         }
     }
 
-    func report(agent: String, state: AgentLightState, sessionId: String = "default", detail: String = "") {
+    func report(agent: String, state: AgentLightState, sessionId: String = "default", detail: String = "", project: String = "") {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             let clean = sessionId.isEmpty ? "default" : sessionId
             let key = "\(agent):\(clean)"
             let now = Date()
+            let existingProject = self.sessionMap[key]?.project ?? ""
+            let resolvedProject = project.isEmpty ? existingProject : project
 
             switch state {
             case .idle:
@@ -156,24 +160,25 @@ final class AgentStateEngine: ObservableObject {
                 self.pulseUntil.removeValue(forKey: key)
             case .working:
                 // Any working report is also a liveness heartbeat.
-                self.sessionMap[key] = AgentSession(id: key, agent: agent, state: .working, detail: detail, updatedAt: now)
+                self.sessionMap[key] = AgentSession(id: key, agent: agent, state: .working, detail: detail, project: resolvedProject, updatedAt: now)
                 self.pulseUntil.removeValue(forKey: key)
             case .waiting:
                 // Waiting for human approval stays active until the user responds (or long abandonment timeout).
-                self.sessionMap[key] = AgentSession(id: key, agent: agent, state: .waiting, detail: detail, updatedAt: now)
+                self.sessionMap[key] = AgentSession(id: key, agent: agent, state: .waiting, detail: detail, project: resolvedProject, updatedAt: now)
                 self.pulseUntil.removeValue(forKey: key)
             case .error:
                 // Transient error alert: pulses for errorPulse seconds before falling back to working.
-                self.sessionMap[key] = AgentSession(id: key, agent: agent, state: .error, detail: detail, updatedAt: now)
+                self.sessionMap[key] = AgentSession(id: key, agent: agent, state: .error, detail: detail, project: resolvedProject, updatedAt: now)
                 self.pulseUntil[key] = now.addingTimeInterval(self.errorPulse)
             case .done:
-                self.sessionMap[key] = AgentSession(id: key, agent: agent, state: .done, detail: detail, updatedAt: now)
+                self.sessionMap[key] = AgentSession(id: key, agent: agent, state: .done, detail: detail, project: resolvedProject, updatedAt: now)
                 self.pulseUntil.removeValue(forKey: key)
-                let summary = "\(agent) · \(clean) · \(Self.stamp(now))"
+                let label = resolvedProject.isEmpty ? clean : resolvedProject
+                let summary = "\(agent) · \(label) · \(Self.stamp(now))"
                 self.lastCompletion = summary
                 UserDefaults.standard.set(summary, forKey: Self.completionKey)
             case .stalled:
-                self.sessionMap[key] = AgentSession(id: key, agent: agent, state: .stalled, detail: detail, updatedAt: now)
+                self.sessionMap[key] = AgentSession(id: key, agent: agent, state: .stalled, detail: detail, project: resolvedProject, updatedAt: now)
                 self.pulseUntil.removeValue(forKey: key)
             }
 
@@ -242,7 +247,7 @@ final class AgentStateEngine: ObservableObject {
         for (k, until) in pulseUntil where now >= until {
             pulseUntil.removeValue(forKey: k)
             if let s = sessionMap[k], s.state == .error {
-                sessionMap[k] = AgentSession(id: s.id, agent: s.agent, state: .working, detail: s.detail, updatedAt: now)
+                sessionMap[k] = AgentSession(id: s.id, agent: s.agent, state: .working, detail: s.detail, project: s.project, updatedAt: now)
             }
         }
 
@@ -256,7 +261,7 @@ final class AgentStateEngine: ObservableObject {
                 sessionMap.removeValue(forKey: k)
                 pulseUntil.removeValue(forKey: k)
             } else if s.state == .working && s.agent != "manual" && age > stallAfter {
-                sessionMap[k] = AgentSession(id: s.id, agent: s.agent, state: .stalled, detail: s.detail, updatedAt: s.updatedAt)
+                sessionMap[k] = AgentSession(id: s.id, agent: s.agent, state: .stalled, detail: s.detail, project: s.project, updatedAt: s.updatedAt)
             }
         }
 

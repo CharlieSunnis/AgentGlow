@@ -543,6 +543,17 @@ session = str(
     or data.get("cwd")
     or "default"
 )
+raw_cwd = str(data.get("cwd") or "")
+if not raw_cwd:
+    ws_paths = data.get("workspacePaths")
+    if isinstance(ws_paths, list) and ws_paths:
+        raw_cwd = str(ws_paths[0] or "")
+project = ""
+if raw_cwd:
+    cleaned_cwd = raw_cwd.rstrip("/\\\\")
+    base = os.path.basename(cleaned_cwd)
+    if base and base not in (".", ".."):
+        project = base[:40]
 ntype = str(data.get("notification_type") or data.get("type") or "")
 ev_name = str(data.get("hookEventName") or data.get("hook_event_name") or "")
 tool_call = data.get("toolCall") if isinstance(data.get("toolCall"), dict) else {}
@@ -567,7 +578,13 @@ elif state == "waiting" and ntype and ntype not in ("permission_prompt", "agent_
 
 if not skip_send:
     try:
-        payload = json.dumps({"agent": agent, "state": state, "session": session, "detail": detail}).encode("utf-8")
+        payload = json.dumps({
+            "agent": agent,
+            "state": state,
+            "session": session,
+            "detail": detail,
+            "project": project,
+        }).encode("utf-8")
         req = urllib.request.Request(
             "http://127.0.0.1:4789/hook",
             data=payload,

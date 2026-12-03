@@ -204,7 +204,7 @@ final class LocalHookServer {
             let preview = q("preview") == "1"
             let agent = preview ? "manual" : (q("agent").isEmpty ? "http" : q("agent"))
             let session = q("session").isEmpty ? "default" : q("session")
-            engine.report(agent: agent, state: st, sessionId: session, detail: q("detail"))
+            engine.report(agent: agent, state: st, sessionId: session, detail: q("detail"), project: q("project"))
             return httpJson(200, "{\"ok\":true,\"state\":\"\(st.rawValue)\"}")
         }
 
@@ -216,7 +216,8 @@ final class LocalHookServer {
                 let agent = (obj["agent"] as? String) ?? "agent"
                 let session = (obj["session"] as? String) ?? "default"
                 let detail = (obj["detail"] as? String) ?? ""
-                engine.report(agent: agent, state: st, sessionId: session, detail: detail)
+                let project = (obj["project"] as? String) ?? ""
+                engine.report(agent: agent, state: st, sessionId: session, detail: detail, project: project)
                 return httpJson(200, "{\"ok\":true,\"state\":\"\(st.rawValue)\"}")
             }
             return httpJson(400, #"{"ok":false,"error":"Invalid JSON or state"}"#)
