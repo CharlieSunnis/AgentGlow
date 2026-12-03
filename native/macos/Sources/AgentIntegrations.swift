@@ -1,6 +1,6 @@
 import Foundation
 
-struct AgentIntegrationInfo: Identifiable {
+struct AgentIntegrationInfo: Identifiable, Equatable {
     let id: String
     let name: String
     let configPath: String
@@ -8,142 +8,233 @@ struct AgentIntegrationInfo: Identifiable {
     let installed: Bool
 }
 
+private enum ConfigError: LocalizedError {
+    case unreadable(String)
+    case invalidJSON(String)
+    case notObject(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .unreadable(let p):
+            return L10n.tr("无法读取 \(p)", "Cannot read \(p)")
+        case .invalidJSON(let p):
+            return L10n.tr("\(p) 不是合法 JSON（可能已损坏或含注释）", "\(p) is not valid JSON")
+        case .notObject(let p):
+            return L10n.tr("\(p) 顶层不是 JSON 对象", "\(p) top-level value is not a JSON object")
+        }
+    }
+}
+
 final class AgentIntegrationManager: ObservableObject {
     @Published private(set) var items: [AgentIntegrationInfo] = []
+    @Published private(set) var lastError: String?
+    @Published private(set) var lastNotice: String?
 
     private let home = NSHomeDirectory()
     private let marker = "agentglow"
+    private let fm = FileManager.default
 
     private var reporterPath: String { "\(home)/.agentglow/report.py" }
+    private var backupDir: String { "\(home)/.agentglow/backups" }
     private var antigravityPath: String { "\(home)/.gemini/config/hooks.json" }
     private var claudePath: String { "\(home)/.claude/settings.json" }
     private var cursorPath: String { "\(home)/.cursor/hooks.json" }
     private var geminiPath: String { "\(home)/.gemini/settings.json" }
     private var codexPath: String { "\(home)/.codex/config.toml" }
     private var windsurfPath: String { "\(home)/.codeium/windsurf/hooks.json" }
+    private var codebuddyPath: String { "\(home)/.codebuddy/settings.json" }
+    private var dshHarnessDir: String { "\(home)/.dsh-harness" }
+    private var dshHooksPath: String { "\(home)/.dsh/agentglow-hooks.json" }
+    private var dshPatchFragmentPath: String { "\(home)/.dsh/agentglow-patch.yml" }
+    private var dshProfilePatchPath: String { "\(home)/.dsh/profiles/web/cordis.patch.yml" }
+    private var dshEnableScriptPath: String { "\(home)/.agentglow/enable-dsh.sh" }
 
     init() {
         refresh()
-        // Auto-upgrade ~/.agentglow/report.py on launch if any integration is already active
-        if items.contains(where: { $0.installed }) || FileManager.default.fileExists(atPath: reporterPath) {
+        if items.contains(where: { $0.installed }) || fm.fileExists(atPath: reporterPath) {
             ensureReporter()
         }
     }
 
     func refresh() {
-        let fm = FileManager.default
-        items = [
+        let next: [AgentIntegrationInfo] = [
             AgentIntegrationInfo(
-                id: "antigravity",
-                name: "Antigravity",
-                configPath: antigravityPath,
-                detected: fm.fileExists(atPath: "\(home)/.gemini/antigravity") || fm.fileExists(atPath: "\(home)/.gemini/config"),
+                id: "antigravity", name: "Antigravity", configPath: antigravityPath,
+                detected: genuineDir("\(home)/.gemini/antigravity")
+                    || genuineDir("\(home)/.gemini/antigravity-ide")
+                    || jsonHasNonAgentGlowContent(antigravityPath)
+                    || appInstalled("Antigravity.app")
+                    || appInstalled("Google Antigravity.app")
+                    || cliInstalled("agy"),
                 installed: fileContainsMarker(antigravityPath)
             ),
             AgentIntegrationInfo(
-                id: "claude-code",
-                name: "Claude Code",
-                configPath: claudePath,
-                detected: fm.fileExists(atPath: "\(home)/.claude"),
+                id: "claude-code", name: "Claude Code", configPath: claudePath,
+                detected: genuineDir("\(home)/.claude", excluding: "settings.json")
+                    || fm.fileExists(atPath: "\(home)/.claude.json")
+                    || jsonHasNonAgentGlowContent(claudePath)
+                    || cliInstalled("claude"),
                 installed: fileContainsMarker(claudePath)
             ),
             AgentIntegrationInfo(
-                id: "cursor",
-                name: "Cursor",
-                configPath: cursorPath,
-                detected: fm.fileExists(atPath: "\(home)/.cursor"),
+                id: "cursor", name: "Cursor", configPath: cursorPath,
+                detected: genuineDir("\(home)/.cursor", excluding: "hooks.json")
+                    || jsonHasNonAgentGlowContent(cursorPath, ignoreVersionOnly: true)
+                    || appInstalled("Cursor.app"),
                 installed: fileContainsMarker(cursorPath)
             ),
             AgentIntegrationInfo(
-                id: "gemini-cli",
-                name: "Gemini CLI",
-                configPath: geminiPath,
-                detected: fm.fileExists(atPath: "\(home)/.gemini"),
+                id: "gemini-cli", name: "Gemini CLI", configPath: geminiPath,
+                detected: fm.fileExists(atPath: "\(home)/.gemini/oauth_creds.json")
+                    || fm.fileExists(atPath: "\(home)/.gemini/google_accounts.json")
+                    || jsonHasNonAgentGlowContent(geminiPath)
+                    || cliInstalled("gemini"),
                 installed: fileContainsMarker(geminiPath)
             ),
             AgentIntegrationInfo(
-                id: "codex",
-                name: "Codex CLI",
-                configPath: codexPath,
-                detected: fm.fileExists(atPath: "\(home)/.codex"),
+                id: "codex", name: "Codex CLI", configPath: codexPath,
+                detected: fm.fileExists(atPath: "\(home)/.codex/auth.json")
+                    || genuineDir("\(home)/.codex/sessions")
+                    || appInstalled("Codex.app")
+                    || appInstalled("OpenAI Codex.app")
+                    || cliInstalled("codex"),
                 installed: fileContainsMarker(codexPath)
             ),
             AgentIntegrationInfo(
-                id: "windsurf",
-                name: "Windsurf",
-                configPath: windsurfPath,
-                detected: fm.fileExists(atPath: "\(home)/.codeium/windsurf"),
+                id: "windsurf", name: "Windsurf", configPath: windsurfPath,
+                detected: genuineDir("\(home)/.codeium/windsurf", excluding: "hooks.json")
+                    || jsonHasNonAgentGlowContent(windsurfPath)
+                    || appInstalled("Windsurf.app")
+                    || appInstalled("Windsurf - Next.app"),
                 installed: fileContainsMarker(windsurfPath)
+            ),
+            AgentIntegrationInfo(
+                id: "workbuddy-code", name: "WorkBuddy Code", configPath: codebuddyPath,
+                detected: genuineDir("\(home)/.codebuddy", excluding: "settings.json")
+                    || jsonHasNonAgentGlowContent(codebuddyPath)
+                    || appInstalled("CodeBuddy.app")
+                    || appInstalled("WorkBuddy Code.app")
+                    || cliInstalled("codebuddy"),
+                installed: fileContainsMarker(codebuddyPath)
+            ),
+            AgentIntegrationInfo(
+                id: "deepseek-harness", name: "DeepSeek Harness", configPath: dshHooksPath,
+                detected: fm.fileExists(atPath: "\(dshHarnessDir)/start.sh")
+                    || appInstalled("DeepSeek Harness.app")
+                    || appInstalled("DeepSeek.app"),
+                installed: fileContainsMarker(dshHooksPath)
             )
         ]
+        if next != items {
+            items = next
+        }
     }
 
-    func installAll() {
+    /// Only install agents that are actually present. Returns user-facing error messages.
+    @discardableResult
+    func installAll() -> [String] {
         ensureReporter()
-        for item in items where item.detected || ["antigravity", "claude-code", "cursor"].contains(item.id) {
-            install(id: item.id)
+        var errors: [String] = []
+        let targets = items.filter { $0.detected }
+        for item in targets {
+            if let err = install(id: item.id) {
+                errors.append("\(item.name)：\(err)")
+            }
         }
         refresh()
+        lastError = errors.first
+        return errors
     }
 
-    func install(id: String) {
+    /// Returns nil on success, otherwise an error message. Never overwrites an unreadable config.
+    @discardableResult
+    func install(id: String) -> String? {
         ensureReporter()
+        lastNotice = nil
+        let result: String?
         switch id {
         case "antigravity":
-            var json = readJson(antigravityPath)
-            json["agentglow"] = [
-                "enabled": true,
-                "PreInvocation": [["type": "command", "command": cmd("antigravity", "working", "empty"), "timeout": 5]],
-                "Stop": [["type": "command", "command": cmd("antigravity", "done", "empty"), "timeout": 5]]
-            ]
-            writeJson(antigravityPath, json)
+            var json: [String: Any] = [:]
+            if let err = loadJson(antigravityPath, into: &json) { return err }
+            var group: [String: Any] = (json["agentglow"] as? [String: Any]) ?? [:]
+            group["enabled"] = true
+            group["PreInvocation"] = [["type": "command", "command": cmd("antigravity", "working", "empty"), "timeout": 5]]
+            group["PostInvocation"] = [["type": "command", "command": cmd("antigravity", "working", "empty"), "timeout": 5]]
+            group["Stop"] = [["type": "command", "command": cmd("antigravity", "done", "empty"), "timeout": 5]]
+            json["agentglow"] = group
+            result = writeJson(antigravityPath, json) ? nil : writeFailMsg(antigravityPath)
 
         case "claude-code":
-            var json = readJson(claudePath)
+            var json: [String: Any] = [:]
+            if let err = loadJson(claudePath, into: &json) { return err }
             var hooks = (json["hooks"] as? [String: Any]) ?? [:]
-            for (ev, st) in [("UserPromptSubmit", "working"), ("Notification", "waiting"), ("Stop", "done"), ("PostToolUseFailure", "error")] {
+            // working reports double as liveness heartbeats. UserPromptSubmit/Stop do not support matchers.
+            let events: [(String, String, String?)] = [
+                ("UserPromptSubmit", "working", nil),
+                ("PreToolUse", "working", ""),
+                ("PostToolUse", "working", ""),
+                ("PermissionRequest", "waiting", ""),
+                ("Notification", "waiting", "permission_prompt|agent_needs_input"),
+                ("PostToolUseFailure", "error", ""),
+                ("Stop", "done", nil)
+            ]
+            for (ev, st, matcher) in events {
                 var arr = cleanedArray(hooks[ev])
-                arr.append(["matcher": "", "hooks": [["type": "command", "command": cmd("claude-code", st, "empty")]]])
+                var entry: [String: Any] = ["hooks": [["type": "command", "command": cmd("claude-code", st, "empty")]]]
+                if let matcher { entry["matcher"] = matcher }
+                arr.append(entry)
                 hooks[ev] = arr
             }
             json["hooks"] = hooks
-            writeJson(claudePath, json)
+            result = writeJson(claudePath, json) ? nil : writeFailMsg(claudePath)
 
         case "cursor":
-            var json = readJson(cursorPath)
+            var json: [String: Any] = [:]
+            if let err = loadJson(cursorPath, into: &json) { return err }
             if json["version"] == nil { json["version"] = 1 }
             var hooks = (json["hooks"] as? [String: Any]) ?? [:]
-            for (ev, st, fmt) in [("beforeSubmitPrompt", "working", "cursor"), ("stop", "done", "empty")] {
+            // afterAgentResponse is observational: {} is safe and gives us a per-turn heartbeat.
+            let events: [(String, String, String)] = [
+                ("beforeSubmitPrompt", "working", "cursor"),
+                ("afterAgentResponse", "working", "empty"),
+                ("postToolUseFailure", "error", "empty"),
+                ("stop", "done", "empty")
+            ]
+            for (ev, st, fmt) in events {
                 var arr = cleanedArray(hooks[ev])
                 arr.append(["command": cmd("cursor", st, fmt)])
                 hooks[ev] = arr
             }
             json["hooks"] = hooks
-            writeJson(cursorPath, json)
+            result = writeJson(cursorPath, json) ? nil : writeFailMsg(cursorPath)
 
         case "gemini-cli":
-            var json = readJson(geminiPath)
+            var json: [String: Any] = [:]
+            if let err = loadJson(geminiPath, into: &json) { return err }
             var hooks = (json["hooks"] as? [String: Any]) ?? [:]
-            for (ev, st, fmt) in [("BeforeAgent", "working", "gemini"), ("Notification", "waiting", "empty"), ("AfterAgent", "done", "gemini")] {
+            let events: [(String, String, String, String)] = [
+                ("BeforeAgent", "working", "gemini", ""),
+                ("AfterTool", "working", "empty", ""),
+                ("Notification", "waiting", "empty", "ToolPermission"),
+                ("AfterAgent", "done", "gemini", "")
+            ]
+            for (ev, st, fmt, matcher) in events {
                 var arr = cleanedArray(hooks[ev])
-                arr.append(["matcher": "", "hooks": [["name": "agentglow-\(ev.lowercased())", "type": "command", "command": cmd("gemini-cli", st, fmt), "timeout": 3000]]])
+                arr.append([
+                    "matcher": matcher,
+                    "hooks": [["name": "agentglow-\(ev.lowercased())", "type": "command", "command": cmd("gemini-cli", st, fmt), "timeout": 3000]]
+                ])
                 hooks[ev] = arr
             }
             json["hooks"] = hooks
-            writeJson(geminiPath, json)
+            result = writeJson(geminiPath, json) ? nil : writeFailMsg(geminiPath)
 
         case "codex":
-            let begin = "# >>> agentglow-begin >>>"
-            let end = "# <<< agentglow-end <<<"
-            var content = (try? String(contentsOfFile: codexPath, encoding: .utf8)) ?? ""
-            content = removeBlock(content, begin: begin, end: end)
-            let block = "\(begin)\nnotify = [\"/usr/bin/python3\", \"\(reporterPath)\", \"codex\", \"done\", \"empty\"]\n\(end)\n"
-            let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
-            let next = trimmed.isEmpty ? block : "\(trimmed)\n\n\(block)"
-            writeText(codexPath, next)
+            result = installCodex()
 
         case "windsurf":
-            var json = readJson(windsurfPath)
+            var json: [String: Any] = [:]
+            if let err = loadJson(windsurfPath, into: &json) { return err }
             var hooks = (json["hooks"] as? [String: Any]) ?? [:]
             for (ev, st) in [("pre_user_prompt", "working"), ("post_cascade_response", "done")] {
                 var arr = cleanedArray(hooks[ev])
@@ -151,43 +242,201 @@ final class AgentIntegrationManager: ObservableObject {
                 hooks[ev] = arr
             }
             json["hooks"] = hooks
-            writeJson(windsurfPath, json)
+            result = writeJson(windsurfPath, json) ? nil : writeFailMsg(windsurfPath)
+
+        case "workbuddy-code":
+            result = installCodeBuddy()
+
+        case "deepseek-harness":
+            result = installDSH()
 
         default:
-            break
+            return nil
         }
         refresh()
+        lastError = result
+        return result
+    }
+
+    /// WorkBuddy Code / CodeBuddy Code CLI uses the Claude Code hooks schema.
+    /// An empty JSON object with exit code 0 is the documented non-blocking output.
+    private func installCodeBuddy() -> String? {
+        var json: [String: Any] = [:]
+        if let err = loadJson(codebuddyPath, into: &json) { return err }
+        var hooks = (json["hooks"] as? [String: Any]) ?? [:]
+        let events: [(String, String, String?)] = [
+            ("UserPromptSubmit", "working", nil),
+            ("PreToolUse", "working", ""),
+            ("PostToolUse", "working", ""),
+            ("Notification", "waiting", "permission_prompt"),
+            ("PostToolUseFailure", "error", ""),
+            ("Stop", "done", nil)
+        ]
+        for (ev, st, matcher) in events {
+            var arr = cleanedArray(hooks[ev])
+            var entry: [String: Any] = ["hooks": [["type": "command", "command": cmd("workbuddy-code", st, "empty")]]]
+            if let matcher { entry["matcher"] = matcher }
+            arr.append(entry)
+            hooks[ev] = arr
+        }
+        json["hooks"] = hooks
+        return writeJson(codebuddyPath, json) ? nil : writeFailMsg(codebuddyPath)
+    }
+
+    /// DeepSeek Harness reuses Claude Code command hooks through
+    /// @deepseek-ai/dsh-hooks-claude-code. Only the five events that bridge
+    /// actually supports are registered (no Notification/PostToolUseFailure).
+    /// We never edit the user's cordis.patch.yml automatically: the bridge
+    /// package is not installed in their profile yet and a bad patch would
+    /// break DSH startup. Instead we generate an opt-in enable script.
+    private func installDSH() -> String? {
+        let working = cmd("deepseek-harness", "working", "empty")
+        let done = cmd("deepseek-harness", "done", "empty")
+        let hooks: [String: Any] = [
+            "hooks": [
+                "SessionStart": [["matcher": "", "hooks": [["type": "command", "command": working]]]],
+                "UserPromptSubmit": [["hooks": [["type": "command", "command": working]]]],
+                "PreToolUse": [["matcher": "", "hooks": [["type": "command", "command": working]]]],
+                "PostToolUse": [["matcher": "", "hooks": [["type": "command", "command": working]]]],
+                "Stop": [["hooks": [["type": "command", "command": done]]]]
+            ]
+        ]
+        guard writeJson(dshHooksPath, hooks) else { return writeFailMsg(dshHooksPath) }
+
+        let fragment = """
+# >>> agentglow-begin >>>
+- id: agentglow-hooks
+  name: "@deepseek-ai/dsh-hooks-claude-code"
+  config:
+    configPath: \(dshHooksPath)
+# <<< agentglow-end <<<
+"""
+        guard writeText(dshPatchFragmentPath, fragment, backupExisting: false) else {
+            return writeFailMsg(dshPatchFragmentPath)
+        }
+
+        let script = """
+#!/bin/zsh
+set -euo pipefail
+PATCH="\(dshProfilePatchPath)"
+FRAGMENT="\(dshPatchFragmentPath)"
+BRIDGE="@deepseek-ai/dsh-hooks-claude-code"
+
+if grep -q "agentglow-begin" "$PATCH" 2>/dev/null; then
+  echo "AgentGlow hooks 已在 profile 中启用。"
+  exit 0
+fi
+
+echo "1) 安装 DSH hooks 桥接插件..."
+cd "\(dshHarnessDir)"
+./node_modules/.bin/dsh plugin --profile web add "$BRIDGE"
+
+echo "2) 备份 cordis.patch.yml..."
+cp "$PATCH" "$PATCH.agentglow.bak.$(date +%Y%m%d%H%M%S)"
+
+echo "3) 合并 AgentGlow patch 片段..."
+/usr/bin/python3 - "$PATCH" "$FRAGMENT" <<'PY'
+import pathlib, sys
+p, f = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+s = p.read_text() if p.exists() else ""
+frag = f.read_text().strip() + "\\n"
+if "agentglow-begin" in s:
+    print("already merged")
+else:
+    body = [l for l in s.splitlines() if l.strip() and not l.strip().startswith("#")]
+    if not body or body == ["[]"]:
+        comments = [l for l in s.splitlines() if l.strip().startswith("#")]
+        head = ("\\n".join(comments) + "\\n") if comments else ""
+        p.write_text(head + frag)
+        print("replaced empty patch")
+    else:
+        p.write_text(s.rstrip() + "\\n" + frag)
+        print("appended patch entries")
+PY
+echo "完成。重启 DeepSeek Harness 后状态灯即可生效。"
+"""
+        guard writeText(dshEnableScriptPath, script, backupExisting: false) else {
+            return writeFailMsg(dshEnableScriptPath)
+        }
+        _ = try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dshEnableScriptPath)
+        lastNotice = L10n.tr(
+            "DeepSeek Harness 配置已生成，请运行 ~/.agentglow/enable-dsh.sh 完成启用",
+            "DeepSeek Harness hooks generated. Run ~/.agentglow/enable-dsh.sh to finish enabling."
+        )
+        return nil
+    }
+
+    /// Moves generated files to the backup folder instead of deleting them.
+    private func uninstallDSH() {
+        try? fm.createDirectory(atPath: backupDir, withIntermediateDirectories: true)
+        let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
+        for path in [dshHooksPath, dshPatchFragmentPath, dshEnableScriptPath] where fm.fileExists(atPath: path) {
+            let dest = "\(backupDir)/\((path as NSString).lastPathComponent).\(stamp).disabled"
+            try? fm.moveItem(atPath: path, toPath: dest)
+        }
+        lastNotice = L10n.tr(
+            "已移除生成的 DSH 配置；若曾运行启用脚本，请手动删除 cordis.patch.yml 中的 agentglow 片段",
+            "Removed generated DSH hooks. If you ran the enable script, remove the agentglow block in cordis.patch.yml manually."
+        )
+    }
+
+    /// Inserts the notify block in the TOP-LEVEL region (before the first [table]).
+    /// Refuses to touch the file when a top-level notify already exists, because a
+    /// duplicate TOML key makes the whole config unparseable.
+    private func installCodex() -> String? {
+        let begin = "# >>> agentglow-begin >>>"
+        let end = "# <<< agentglow-end <<<"
+        let content = (try? String(contentsOfFile: codexPath, encoding: .utf8)) ?? ""
+        let cleaned = removeBlock(content, begin: begin, end: end)
+        let block = "\(begin)\nnotify = [\"/usr/bin/python3\", \"\(reporterPath)\", \"codex\", \"done\", \"empty\"]\n\(end)"
+
+        var lines = cleaned.isEmpty ? [String]() : cleaned.components(separatedBy: "\n")
+        var insertAt = lines.count
+        var topLevelNotify = false
+        for (i, line) in lines.enumerated() {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if t.hasPrefix("[") { insertAt = i; break }
+            if t.hasPrefix("notify") && t.contains("=") { topLevelNotify = true }
+        }
+        if topLevelNotify {
+            return L10n.tr(
+                "config.toml 顶层已存在 notify；为避免 TOML 重复键，未修改。请手动合并或先移除原有 notify。",
+                "Top-level notify already exists in config.toml. Left unchanged to avoid duplicate TOML keys."
+            )
+        }
+        lines.insert(contentsOf: block.components(separatedBy: "\n"), at: insertAt)
+        let next = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines) + "\n"
+        return writeText(codexPath, next) ? nil : writeFailMsg(codexPath)
     }
 
     func uninstall(id: String) {
+        lastNotice = nil
         switch id {
         case "antigravity":
-            guard FileManager.default.fileExists(atPath: antigravityPath) else { break }
-            var json = readJson(antigravityPath)
+            guard fm.fileExists(atPath: antigravityPath) else { break }
+            var json: [String: Any] = [:]
+            guard loadJson(antigravityPath, into: &json) == nil else { break }
             json.removeValue(forKey: "agentglow")
-            writeJson(antigravityPath, json)
-        case "claude-code":
-            stripJsonHooks(claudePath)
-        case "cursor":
-            stripJsonHooks(cursorPath)
-        case "gemini-cli":
-            stripJsonHooks(geminiPath)
-        case "windsurf":
-            stripJsonHooks(windsurfPath)
+            _ = writeJson(antigravityPath, json)
+        case "claude-code": stripJsonHooks(claudePath)
+        case "cursor": stripJsonHooks(cursorPath)
+        case "gemini-cli": stripJsonHooks(geminiPath)
+        case "windsurf": stripJsonHooks(windsurfPath)
         case "codex":
             if let content = try? String(contentsOfFile: codexPath, encoding: .utf8) {
                 let cleaned = removeBlock(content, begin: "# >>> agentglow-begin >>>", end: "# <<< agentglow-end <<<")
-                writeText(codexPath, cleaned.isEmpty ? "" : cleaned + "\n")
+                _ = writeText(codexPath, cleaned.isEmpty ? "" : cleaned + "\n")
             }
-        default:
-            break
+        case "workbuddy-code": stripJsonHooks(codebuddyPath)
+        case "deepseek-harness": uninstallDSH()
+        default: break
         }
         refresh()
     }
 
     private func cmd(_ agent: String, _ state: String, _ fmt: String) -> String {
-        let quotedPath = reporterPath.contains(" ") ? "\"\(reporterPath)\"" : reporterPath
-        return "/usr/bin/python3 \(quotedPath) \(agent) \(state) \(fmt)"
+        let quoted = reporterPath.contains(" ") ? "\"\(reporterPath)\"" : reporterPath
+        return "/usr/bin/python3 \(quoted) \(agent) \(state) \(fmt)"
     }
 
     private func ensureReporter() {
@@ -199,7 +448,6 @@ agent = sys.argv[1] if len(sys.argv) > 1 else "agent"
 state = sys.argv[2] if len(sys.argv) > 2 else "working"
 fmt = sys.argv[3] if len(sys.argv) > 3 else "empty"
 
-# Non-blocking bounded stdin read: never hangs even if caller keeps pipe open without EOF
 chunks = []
 try:
     fd = sys.stdin.fileno()
@@ -223,28 +471,42 @@ except Exception:
     pass
 
 raw = b"".join(chunks).decode("utf-8", errors="replace")
-session, detail = "default", ""
+
+def parse_obj(text):
+    try:
+        value = json.loads(text)
+        return value if isinstance(value, dict) else {}
+    except Exception:
+        return {}
+
+data = parse_obj(raw)
+if not data:
+    for extra in sys.argv[4:]:
+        candidate = parse_obj(extra)
+        if candidate:
+            data = candidate
+            break
+
+session = str(
+    data.get("conversationId")
+    or data.get("session_id")
+    or data.get("conversation_id")
+    or data.get("cwd")
+    or "default"
+)
+ntype = str(data.get("notification_type") or data.get("type") or "")
+detail = str(data.get("hookEventName") or data.get("hook_event_name") or ntype or "")
 skip_send = False
 
-try:
-    data = json.loads(raw or (sys.argv[4] if len(sys.argv) > 4 else "{}"))
-    session = str(
-        data.get("conversationId")
-        or data.get("session_id")
-        or data.get("conversation_id")
-        or data.get("cwd")
-        or "default"
-    )
-    ntype = str(data.get("notification_type") or data.get("type") or "")
-    detail = str(data.get("hookEventName") or data.get("hook_event_name") or ntype or "")
-
-    # Ignore Claude Code's 60s idle_prompt notification so it doesn't falsely trigger 'waiting'
-    if state == "waiting" and ntype == "idle_prompt":
-        state = "idle"
-    elif ntype == "auth_success":
-        skip_send = True
-except Exception:
-    pass
+# Never report idle: the engine deletes the whole session, erasing a live run.
+if ntype in ("idle_prompt", "auth_success"):
+    skip_send = True
+# Antigravity Stop also fires before the agent is fully idle.
+elif state == "done" and data.get("fullyIdle") is False:
+    skip_send = True
+# Only real permission/input requests mean waiting.
+elif state == "waiting" and ntype and ntype not in ("permission_prompt", "agent_needs_input", "ToolPermission"):
+    skip_send = True
 
 if not skip_send:
     try:
@@ -252,7 +514,7 @@ if not skip_send:
         req = urllib.request.Request(
             "http://127.0.0.1:4789/hook",
             data=payload,
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", "X-AgentGlow": "1"},
             method="POST",
         )
         urllib.request.urlopen(req, timeout=0.25).read()
@@ -268,33 +530,120 @@ else:
 sys.stdout.flush()
 sys.exit(0)
 """
-        writeText(reporterPath, script)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: reporterPath)
+        if let existing = try? String(contentsOfFile: reporterPath, encoding: .utf8), existing == script {
+            _ = try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: reporterPath)
+            return
+        }
+        _ = writeText(reporterPath, script, backupExisting: false)
+        try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: reporterPath)
+    }
+
+    // MARK: - Safe config IO
+
+    private func readJson(_ path: String) -> Result<[String: Any], Error> {
+        guard fm.fileExists(atPath: path) else { return .success([:]) }
+        guard let data = fm.contents(atPath: path) else { return .failure(ConfigError.unreadable(path)) }
+        guard let obj = try? JSONSerialization.jsonObject(with: data) else { return .failure(ConfigError.invalidJSON(path)) }
+        guard let dict = obj as? [String: Any] else { return .failure(ConfigError.notObject(path)) }
+        return .success(dict)
+    }
+
+    private func writeFailMsg(_ path: String) -> String {
+        L10n.tr("写入 \(path) 失败", "Failed to write \(path)")
+    }
+
+    private func loadJson(_ path: String, into json: inout [String: Any]) -> String? {
+        switch readJson(path) {
+        case .success(let value):
+            json = value
+            return nil
+        case .failure(let error):
+            return L10n.tr(
+                "读取 \(path) 失败（已中止，原文件未改动）：\(error.localizedDescription)",
+                "Failed to read \(path) (aborted, file unchanged): \(error.localizedDescription)"
+            )
+        }
+    }
+
+    @discardableResult
+    private func writeJson(_ path: String, _ obj: [String: Any]) -> Bool {
+        guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]),
+              let str = String(data: data, encoding: .utf8) else { return false }
+        return writeText(path, str + "\n")
+    }
+
+    @discardableResult
+    private func writeText(_ path: String, _ content: String, backupExisting: Bool = true) -> Bool {
+        let dir = (path as NSString).deletingLastPathComponent
+        do {
+            try fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            if backupExisting && fm.fileExists(atPath: path) { backup(path) }
+            try content.write(toFile: path, atomically: true, encoding: .utf8)
+            return true
+        } catch {
+            NSLog("[AgentGlow] write failed for \(path): \(error)")
+            return false
+        }
+    }
+
+    private func backup(_ path: String) {
+        try? fm.createDirectory(atPath: backupDir, withIntermediateDirectories: true)
+        let name = (path as NSString).lastPathComponent
+        let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
+        let pid = ProcessInfo.processInfo.processIdentifier
+        try? fm.copyItem(atPath: path, toPath: "\(backupDir)/\(name).\(stamp).\(pid).bak")
+    }
+
+    private func genuineDir(_ path: String, excluding: String? = nil) -> Bool {
+        guard let entries = try? fm.contentsOfDirectory(atPath: path) else { return false }
+        return entries.contains { $0 != ".DS_Store" && $0 != excluding }
+    }
+
+    /// Returns true only if a JSON config contains real user/tool settings beyond
+    /// hooks written by AgentGlow itself (prevents ghost detections from prior installs).
+    private func jsonHasNonAgentGlowContent(_ path: String, ignoreVersionOnly: Bool = false) -> Bool {
+        guard fm.fileExists(atPath: path),
+              let data = fm.contents(atPath: path),
+              let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return false
+        }
+        var copy = raw
+        copy.removeValue(forKey: marker)
+        if var hooks = copy["hooks"] as? [String: Any] {
+            for k in Array(hooks.keys) {
+                if let arr = hooks[k] as? [Any] {
+                    let cleaned = cleanedArray(arr)
+                    if cleaned.isEmpty { hooks.removeValue(forKey: k) } else { hooks[k] = cleaned }
+                }
+            }
+            if hooks.isEmpty { copy.removeValue(forKey: "hooks") } else { copy["hooks"] = hooks }
+        }
+        if ignoreVersionOnly {
+            copy.removeValue(forKey: "version")
+        }
+        return !copy.isEmpty
+    }
+
+    private func appInstalled(_ appName: String) -> Bool {
+        fm.fileExists(atPath: "/Applications/\(appName)")
+            || fm.fileExists(atPath: "\(home)/Applications/\(appName)")
+    }
+
+    private func cliInstalled(_ binary: String) -> Bool {
+        let dirs = [
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            "\(home)/.local/bin",
+            "\(home)/.npm-global/bin",
+            "\(home)/.volta/bin",
+            "\(home)/.cargo/bin"
+        ]
+        return dirs.contains { fm.isExecutableFile(atPath: "\($0)/\(binary)") }
     }
 
     private func fileContainsMarker(_ path: String) -> Bool {
         guard let s = try? String(contentsOfFile: path, encoding: .utf8) else { return false }
         return s.contains(marker)
-    }
-
-    private func readJson(_ path: String) -> [String: Any] {
-        guard let data = FileManager.default.contents(atPath: path),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return [:]
-        }
-        return obj
-    }
-
-    private func writeJson(_ path: String, _ obj: [String: Any]) {
-        guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]),
-              let str = String(data: data, encoding: .utf8) else { return }
-        writeText(path, str + "\n")
-    }
-
-    private func writeText(_ path: String, _ content: String) {
-        let dir = (path as NSString).deletingLastPathComponent
-        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-        try? content.write(toFile: path, atomically: true, encoding: .utf8)
     }
 
     private func cleanedArray(_ value: Any?) -> [Any] {
@@ -307,16 +656,18 @@ sys.exit(0)
     }
 
     private func stripJsonHooks(_ path: String) {
-        guard FileManager.default.fileExists(atPath: path) else { return }
-        var json = readJson(path)
+        guard fm.fileExists(atPath: path) else { return }
+        var json: [String: Any] = [:]
+        guard loadJson(path, into: &json) == nil else { return }
         if var hooks = json["hooks"] as? [String: Any] {
             for k in Array(hooks.keys) {
-                let cleaned = cleanedArray(hooks[k])
+                guard let arr = hooks[k] as? [Any] else { continue }
+                let cleaned = cleanedArray(arr)
                 if cleaned.isEmpty { hooks.removeValue(forKey: k) } else { hooks[k] = cleaned }
             }
             json["hooks"] = hooks
         }
-        writeJson(path, json)
+        _ = writeJson(path, json)
     }
 
     private func removeBlock(_ content: String, begin: String, end: String) -> String {

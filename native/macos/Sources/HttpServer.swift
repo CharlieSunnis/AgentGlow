@@ -7,6 +7,9 @@ final class LocalHookServer {
     private var listener: NWListener?
     private let queue = DispatchQueue(label: "com.agentglow.http", qos: .userInitiated)
 
+    /// Called on the main queue when the listener cannot bind (e.g. port already taken).
+    var onFailure: ((String) -> Void)?
+
     init(engine: AgentStateEngine, port: UInt16 = 4789) {
         self.engine = engine
         self.port = port
@@ -18,17 +21,37 @@ final class LocalHookServer {
             let params = NWParameters.tcp
             params.allowLocalEndpointReuse = true
             let nwPort = NWEndpoint.Port(rawValue: port)!
-            // Strictly bind to 127.0.0.1 loopback only: avoids macOS firewall prompt & LAN exposure
             params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: nwPort)
 
-            let listener = try NWListener(using: params)
-            listener.newConnectionHandler = { [weak self] conn in
-                self?.handle(connection: conn)
+            let l = try NWListener(using: params)
+            l.stateUpdateHandler = { [weak self] state in
+                guard let self else { return }
+                switch state {
+                case .ready:
+                    NSLog("[AgentGlow] hook server ready on 127.0.0.1:\(self.port)")
+                case .failed(let error):
+                    let msg = L10n.tr(
+                        "端口 \(self.port) 监听失败：\(error.localizedDescription)。Agent 状态上报将失效。",
+                        "Failed to listen on port \(self.port): \(error.localizedDescription). Agent status hooks will not work."
+                    )
+                    NSLog("[AgentGlow] \(msg)")
+                    DispatchQueue.main.async { self.onFailure?(msg) }
+                case .cancelled:
+                    NSLog("[AgentGlow] hook server cancelled")
+                default:
+                    break
+                }
             }
-            listener.start(queue: queue)
-            self.listener = listener
+            l.newConnectionHandler = { [weak self] conn in self?.handle(connection: conn) }
+            l.start(queue: queue)
+            self.listener = l
         } catch {
-            NSLog("[AgentGlow] HTTP server failed to start on 127.0.0.1:\(port): \(error)")
+            let msg = L10n.tr(
+                "HTTP 服务启动失败：\(error.localizedDescription)",
+                "HTTP server failed to start: \(error.localizedDescription)"
+            )
+            NSLog("[AgentGlow] \(msg)")
+            DispatchQueue.main.async { self.onFailure?(msg) }
         }
     }
 
@@ -39,34 +62,27 @@ final class LocalHookServer {
 
     private func handle(connection: NWConnection) {
         connection.start(queue: queue)
-
-        // Safety deadline so half-open connections never leak sockets
         queue.asyncAfter(deadline: .now() + 5.0) {
-            if connection.state != .cancelled {
-                connection.cancel()
-            }
+            if connection.state != .cancelled { connection.cancel() }
         }
-
         receiveLoop(connection: connection, buffer: Data())
     }
 
     private func receiveLoop(connection: NWConnection, buffer: Data) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
-            guard let self = self else {
+            guard let self else {
                 connection.cancel()
                 return
             }
-
             var accumulated = buffer
-            if let data = data {
-                accumulated.append(data)
-            }
-
+            if let data { accumulated.append(data) }
             if accumulated.count > 131_072 {
-                connection.cancel()
+                let msg = "HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                connection.send(content: msg.data(using: .utf8), completion: .contentProcessed { _ in
+                    connection.cancel()
+                })
                 return
             }
-
             if let parsed = self.parseCompleteHttpRequest(accumulated) {
                 let response = self.route(headerString: parsed.headers, bodyData: parsed.body)
                 connection.send(content: response.data(using: .utf8), completion: .contentProcessed { _ in
@@ -74,55 +90,86 @@ final class LocalHookServer {
                 })
                 return
             }
-
             if isComplete || error != nil {
                 connection.cancel()
                 return
             }
-
             self.receiveLoop(connection: connection, buffer: accumulated)
         }
     }
 
-    /// Byte-accurate HTTP header + Content-Length body parser (safe for multi-byte UTF-8 payloads)
+    /// Uses the earliest of CRLFCRLF / LFLF so a binary body containing CRLFCRLF
+    /// cannot be mistaken for the end of the headers.
     private func parseCompleteHttpRequest(_ data: Data) -> (headers: String, body: Data)? {
-        let crlfSep = Data([0x0D, 0x0A, 0x0D, 0x0A])
-        let lfSep = Data([0x0A, 0x0A])
-
-        let sepRange: Range<Data.Index>
-        if let r = data.range(of: crlfSep) {
-            sepRange = r
-        } else if let r = data.range(of: lfSep) {
-            sepRange = r
+        let crlf = data.range(of: Data([0x0D, 0x0A, 0x0D, 0x0A]))
+        let lf = data.range(of: Data([0x0A, 0x0A]))
+        let sep: Range<Data.Index>
+        if let a = crlf, let b = lf {
+            sep = a.lowerBound <= b.lowerBound ? a : b
+        } else if let a = crlf {
+            sep = a
+        } else if let b = lf {
+            sep = b
         } else {
             return nil
         }
 
-        let headerData = data.subdata(in: 0..<sepRange.lowerBound)
-        guard let headerStr = String(data: headerData, encoding: .utf8) else { return nil }
-
+        guard let headerStr = String(data: data.subdata(in: 0..<sep.lowerBound), encoding: .utf8) else { return nil }
         var contentLength = 0
         for rawLine in headerStr.split(whereSeparator: \.isNewline) {
             let line = String(rawLine)
             if line.lowercased().hasPrefix("content-length:") {
-                let val = line.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)
-                contentLength = max(0, Int(val) ?? 0)
+                contentLength = max(0, Int(line.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)) ?? 0)
                 break
             }
         }
+        let available = data.count - sep.upperBound
+        guard available >= contentLength else { return nil }
+        let bodyEnd = sep.upperBound + contentLength
+        let body = contentLength > 0 ? data.subdata(in: sep.upperBound..<bodyEnd) : Data()
+        return (headerStr, body)
+    }
 
-        let availableBody = data.count - sepRange.upperBound
-        guard availableBody >= contentLength else { return nil }
+    /// A cross-site request must be rejected. fetch/XHR send Origin; simple
+    /// subresource requests (<img>, <link>) only send Sec-Fetch-Site. CLI calls
+    /// from curl send neither, so both headers must be absent for local tools.
+    private func isCrossSite(_ headers: String) -> Bool {
+        if let origin = headerValue(headers, name: "Origin"), !isLocalOrigin(origin) {
+            return true
+        }
+        if let site = headerValue(headers, name: "Sec-Fetch-Site") {
+            let s = site.lowercased()
+            if s == "cross-site" || s == "same-site" { return true }
+        }
+        return false
+    }
 
-        let bodyEnd = sepRange.upperBound + contentLength
-        let bodyData = contentLength > 0 ? data.subdata(in: sepRange.upperBound..<bodyEnd) : Data()
-        return (headerStr, bodyData)
+    private func headerValue(_ headers: String, name: String) -> String? {
+        let prefix = name.lowercased() + ":"
+        for rawLine in headers.split(whereSeparator: \.isNewline) {
+            let line = String(rawLine)
+            if line.lowercased().hasPrefix(prefix) {
+                return String(line.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+            }
+        }
+        return nil
+    }
+
+    /// Local CLI tools send no Origin header. A browser always does, so blocking
+    /// non-loopback origins stops arbitrary web pages from flipping the LED or reading state.
+    private func isLocalOrigin(_ value: String) -> Bool {
+        guard let url = URL(string: value), let host = url.host?.lowercased() else { return false }
+        return host == "127.0.0.1" || host == "localhost" || host == "::1"
     }
 
     private func route(headerString: String, bodyData: Data) -> String {
         guard let firstLine = headerString.split(whereSeparator: \.isNewline).first else {
             return httpJson(400, #"{"ok":false,"error":"Bad request"}"#)
         }
+        if isCrossSite(headerString) {
+            return httpJson(403, #"{"ok":false,"error":"Cross-origin rejected"}"#)
+        }
+
         let tokens = firstLine.split(separator: " ")
         guard tokens.count >= 2 else {
             return httpJson(400, #"{"ok":false,"error":"Malformed request"}"#)
@@ -132,12 +179,15 @@ final class LocalHookServer {
         let comps = URLComponents(string: "http://127.0.0.1:\(port)\(fullPath)")
         let path = comps?.path ?? fullPath
 
-        if method == "GET" && path == "/status" {
-            let st = engine.currentStateRawThreadSafe()
-            return httpJson(200, "{\"ok\":true,\"effectiveState\":\"\(st)\"}")
+        if method == "GET" && (path == "/status" || path == "/sessions") {
+            engine.snapshotNow()
+            return httpJson(200, engine.statusJSONThreadSafe())
         }
 
         if path == "/reset" {
+            guard method == "POST" else {
+                return httpJson(405, #"{"ok":false,"error":"Use POST /reset"}"#)
+            }
             engine.clearAll()
             return httpJson(200, #"{"ok":true,"effectiveState":"idle"}"#)
         }
@@ -150,10 +200,11 @@ final class LocalHookServer {
                 return httpJson(400, #"{"ok":false,"error":"Invalid state"}"#)
             }
             let query = comps?.queryItems ?? []
-            let agent = query.first(where: { $0.name == "agent" })?.value ?? "http"
-            let session = query.first(where: { $0.name == "session" })?.value ?? "default"
-            let detail = query.first(where: { $0.name == "detail" })?.value ?? ""
-            engine.report(agent: agent, state: st, sessionId: session, detail: detail)
+            func q(_ name: String) -> String { query.first(where: { $0.name == name })?.value ?? "" }
+            let preview = q("preview") == "1"
+            let agent = preview ? "manual" : (q("agent").isEmpty ? "http" : q("agent"))
+            let session = q("session").isEmpty ? "default" : q("session")
+            engine.report(agent: agent, state: st, sessionId: session, detail: q("detail"))
             return httpJson(200, "{\"ok\":true,\"state\":\"\(st.rawValue)\"}")
         }
 
@@ -175,8 +226,14 @@ final class LocalHookServer {
     }
 
     private func httpJson(_ code: Int, _ json: String) -> String {
-        let status = code == 200 ? "OK" : (code == 400 ? "Bad Request" : "Not Found")
-        let byteLen = json.utf8.count
-        return "HTTP/1.1 \(code) \(status)\r\nContent-Type: application/json; charset=utf-8\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: \(byteLen)\r\nConnection: close\r\n\r\n\(json)"
+        let status: String
+        switch code {
+        case 200: status = "OK"
+        case 400: status = "Bad Request"
+        case 403: status = "Forbidden"
+        case 405: status = "Method Not Allowed"
+        default: status = "Not Found"
+        }
+        return "HTTP/1.1 \(code) \(status)\r\nContent-Type: application/json; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nContent-Length: \(json.utf8.count)\r\nConnection: close\r\n\r\n\(json)"
     }
 }

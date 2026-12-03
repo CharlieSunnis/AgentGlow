@@ -5,10 +5,12 @@ ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 MAC_DIR="$ROOT_DIR/native/macos"
 OUT_DIR="$ROOT_DIR/dist-native"
 APP_NAME="AgentGlow"
+VERSION="1.0.1"
+BUILD_NUMBER="2"
 APP_BUNDLE="$OUT_DIR/${APP_NAME}.app"
-DMG_PATH="$OUT_DIR/AgentGlow-1.0.0-mac-arm64.dmg"
+DMG_PATH="$OUT_DIR/AgentGlow-${VERSION}-mac-arm64.dmg"
 
-rm -rf "$APP_BUNDLE" "$DMG_PATH" "$OUT_DIR/AgentGlow-1.0.0-mac-universal.dmg" "$OUT_DIR/dmg-stage"
+rm -rf "$APP_BUNDLE" "$OUT_DIR"/AgentGlow-*-mac-*.dmg "$OUT_DIR/dmg-stage"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 
 echo "1) Compiling pure ARM64 magsafe_led SMC helper..."
@@ -20,10 +22,13 @@ chmod +x "$APP_BUNDLE/Contents/Resources/magsafe_led"
 
 echo "2) Compiling pure ARM64 SwiftUI Liquid Glass macOS app..."
 SOURCES=(
+  "$MAC_DIR/Sources/Localization.swift"
   "$MAC_DIR/Sources/StateEngine.swift"
   "$MAC_DIR/Sources/HttpServer.swift"
   "$MAC_DIR/Sources/MagSafeDriver.swift"
   "$MAC_DIR/Sources/AgentIntegrations.swift"
+  "$MAC_DIR/Sources/WorkBuddyDesktopProbe.swift"
+  "$MAC_DIR/Sources/AgentIcons.swift"
   "$MAC_DIR/Sources/AppMain.swift"
 )
 
@@ -36,13 +41,18 @@ echo "3) Writing Info.plist & bundling AppIcon.icns..."
 if [ -f "$MAC_DIR/Resources/AppIcon.icns" ]; then
   cp "$MAC_DIR/Resources/AppIcon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 fi
-cat << 'EOF' > "$APP_BUNDLE/Contents/Info.plist"
+cat << EOF > "$APP_BUNDLE/Contents/Info.plist"
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
   <key>CFBundleDevelopmentRegion</key>
-  <string>zh_CN</string>
+  <string>en</string>
+  <key>CFBundleLocalizations</key>
+  <array>
+    <string>en</string>
+    <string>zh_CN</string>
+  </array>
   <key>CFBundleExecutable</key>
   <string>AgentGlow</string>
   <key>CFBundleIconFile</key>
@@ -56,9 +66,9 @@ cat << 'EOF' > "$APP_BUNDLE/Contents/Info.plist"
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>1.0.0</string>
+  <string>${VERSION}</string>
   <key>CFBundleVersion</key>
-  <string>1</string>
+  <string>${BUILD_NUMBER}</string>
   <key>LSMinimumSystemVersion</key>
   <string>14.0</string>
   <key>LSArchitecturePriority</key>
